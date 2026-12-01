@@ -25,6 +25,14 @@ describe('MFA 失败计数的 fail-closed 语义', () => {
   let uid;
   const username = 'f86';
 
+  /** Winston Console transport 异步落 stdout；有界等待目标文案，超时后仍交给断言判红。 */
+  const waitForOutput = async (chunks, expected, timeoutMs = 10000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (!chunks.join('').includes(expected) && Date.now() < deadline) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  };
+
   const readBack = async () => {
     // 走 collection 层，绕开 select:false 投影，读到的是落库真值
     const doc = await User.collection.findOne({ _id: new mongoose.Types.ObjectId(uid) });
@@ -91,17 +99,19 @@ describe('MFA 失败计数的 fail-closed 语义', () => {
   });
 
   test('核心：计数写不进 → 仍必须落下锁定，且告警真的可观测', async () => {
-    // 取证走真实 sink（process.stdout.write），不是 jest.spyOn(logger,'error')：
-    // 后者在本仓 jest 沙箱里收到 0 次调用，而那条代码路径确实执行了
-    // （锁定就是它写的）——即"spy 装上但听不到"，用它断言会得到一个假红/假绿随机的用例。
+    // 取证走 Console transport 的真实 sink；Jest 下 console._stdout 与 process.stdout
+    // 不是同一个对象，只 spy 后者永远收不到 Winston 的输出。
     const chunks = [];
-    const outSpy = jest.spyOn(process.stdout, 'write').mockImplementation((c) => {
+    const output = console._stdout || process.stdout;
+    const outSpy = jest.spyOn(output, 'write').mockImplementation((c) => {
       chunks.push(String(c));
       return true;
     });
     const restore = injectCounterFailure();
     try {
       await mfaService.recordMfaFailure({ _id: uid, username });
+      // 等 Winston 把 error 真正写进捕获 sink 后再恢复 stdout，避免断言抢在异步日志之前。
+      await waitForOutput(chunks, '计数写入失败');
     } finally {
       restore();
       outSpy.mockRestore();

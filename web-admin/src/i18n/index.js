@@ -6,6 +6,7 @@ import { createI18n } from 'vue-i18n'
  * 非白名单值一律回落——否则 <html lang> 与词表查找都会落到未知 locale 上。
  */
 export const SUPPORTED_LOCALES = ['zh-CN', 'en-US']
+const DEFAULT_FALLBACK_LOCALE = 'zh-CN'
 
 /**
  * 读取持久化的语言偏好（P3-08）：localStorage 优先；旧版本把偏好存在
@@ -100,6 +101,8 @@ const i18n = createI18n({
 })
 
 const loadedLocales = new Set()
+const localeLoads = new Map()
+let localeSwitchSeq = 0
 
 /**
  * 按需加载某语言的入口词表并并入 i18n 实例。
@@ -107,23 +110,30 @@ const loadedLocales = new Set()
  */
 export const loadLocaleMessages = (locale) => {
   if (loadedLocales.has(locale)) return Promise.resolve(true)
+  if (localeLoads.has(locale)) return localeLoads.get(locale)
   const loader = localeLoaders[`./locales/${locale}.js`]
   if (!loader) return Promise.resolve(false)
-  return Promise.resolve(loader()).then((mod) => {
-    i18n.global.mergeLocaleMessage(locale, mod.default)
-    loadedLocales.add(locale)
-    return true
-  })
+  const request = Promise.resolve()
+    .then(() => loader())
+    .then((mod) => {
+      i18n.global.mergeLocaleMessage(locale, mod.default)
+      loadedLocales.add(locale)
+      return true
+    })
+    .finally(() => {
+      if (localeLoads.get(locale) === request) localeLoads.delete(locale)
+    })
+  localeLoads.set(locale, request)
+  return request
 }
 
-// 应用启动即拉取默认语言词表；main.js 在挂载前 await（测试亦可 await 保证确定性）
-export const initialLocaleReady = loadLocaleMessages(defaultLocale)
+// 首屏加载在 setLocale 定义后启动：首选语言失败时还要显式尝试中文 fallback。
 
 // 测试环境兜底：组件测试普遍经 mountComponent 直接赋值 locale.value 切语言
 // （默认 zh-CN），并不走 setLocale 的补载链路；若词表未就位会大面积裸键红。
 // 生产路径不受影响——仍只加载当前语言这一份词表。
 if (import.meta.env.VITEST) {
-  SUPPORTED_LOCALES.forEach((l) => loadLocaleMessages(l))
+  SUPPORTED_LOCALES.forEach((l) => loadLocaleMessages(l).catch(() => {}))
 }
 
 // 创建即同步 <html lang>：index.html 的 lang 是构建期硬编码（SSG 场景无法预知
@@ -132,43 +142,39 @@ if (import.meta.env.VITEST) {
 // 此处在 i18n 实例创建（应用入口最早）时对齐一次，后续切换仍由 setLocale 维护
 document.documentElement.setAttribute('lang', defaultLocale)
 
-export function setLocale(locale) {
-  // P3：白名单校验——未知 locale 不生效也不落盘（保持当前语言），留痕便于发现
-  // 调用方传错或被注入的值。语言选择器的取值集与 SUPPORTED_LOCALES 同源。
+export async function setLocale(locale) {
   if (!SUPPORTED_LOCALES.includes(locale)) {
     console.warn('[i18n] 忽略未支持的语言切换请求:', locale)
-    return Promise.resolve(false)
+    return false
   }
-  const previousLocale = i18n.global.locale.value
-  // 同步切换三处（保持既有契约）：locale 状态、localStorage、<html lang>。
-  // AuthPrefs / 主布局等调用方依赖「调用后立即生效」的同步语义（随后就读
-  // locale.value、断言 html lang、镜像 store.language），不能等词表加载。
+  const requestId = ++localeSwitchSeq
+  try {
+    // 先备齐词表再提交语言；失败时当前 locale/storage/html lang 均未改变。
+    const loaded = await loadLocaleMessages(locale)
+    if (!loaded) return false
+  } catch (error) {
+    console.error('[i18n] 词表加载失败，保持当前语言:', locale, error)
+    return false
+  }
+  // 快速连点或重复调用时，旧请求即使后完成也不能覆盖最新选择。
+  if (requestId !== localeSwitchSeq) return false
   i18n.global.locale.value = locale
   try {
-    // 与主题偏好同一介质（localStorage）：新开标签页/登出后语言不再回退（P3-08）
     localStorage.setItem('locale', locale)
   } catch (_) {}
   document.documentElement.setAttribute('lang', locale)
-  // P2-2：词表异步补载。切换瞬间新语言的词表可能尚未就位，缺失键会短暂
-  // 回落 fallbackLocale（zh-CN）或显示键名，补载完成后响应式刷新——即报告
-  // 建议中「切换瞬间可先回落当前语言/显示加载态」的取缔方案，避免为等词表
-  // 而破坏调用方的同步契约。返回加载 promise：fire-and-forget 调用方不受
-  // 影响，需要确定性的调用方（测试）可 await。
-  return loadLocaleMessages(locale).then(
-    () => true,
-    (error) => {
-      // 词表拉取失败（弱网/发版期 chunk 失效）：回退到切换前的 locale，
-      // 宁可语言不变也不停在满屏键名的状态；错误留痕便于定位。
-      console.error('[i18n] 词表加载失败，回退语言:', locale, error)
-      i18n.global.locale.value = previousLocale
-      document.documentElement.setAttribute('lang', previousLocale)
-      return false
-    }
-  )
+  return true
 }
 
 export function getLocale() {
   return i18n.global.locale.value
 }
+
+// main.js 在挂载前等待：首选语言失败可回退中文；两者都失败返回 false 并进入恢复界面。
+export const initialLocaleReady = (async () => {
+  if (await setLocale(defaultLocale)) return true
+  if (defaultLocale !== DEFAULT_FALLBACK_LOCALE) return setLocale(DEFAULT_FALLBACK_LOCALE)
+  return false
+})()
 
 export default i18n

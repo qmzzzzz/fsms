@@ -3,7 +3,7 @@
   "algorithm": "sha256",
   "canonical": "json-sort-keys-compact-utf8",
   "locks": {
-    "package-lock.json": "eeddcfcecb61e05df64d3e025b60275715bf9a2c046e7279c5e3281da5963b32",
-    "web-admin/package-lock.json": "253a601234b41d3aa10ca96d4c08a24cfbe9344cbba09f1e5852fa751c6f60b3"
+    "package-lock.json": "70d3de555333ba580a033c0d6a862a0de655d687bea401ee65635ee928774997",
+    "web-admin/package-lock.json": "5a5e211c6c7b566c7cb6d5a9bc1874b767f2cc1712ab6e055db9797ac92fc852"
   }
 }

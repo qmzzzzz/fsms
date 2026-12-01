@@ -18,8 +18,11 @@
  */
 
 const crypto = require('crypto');
+const fsSync = require('fs');
 const mongoose = require('mongoose');
-const { Transform } = require('stream');
+const zlib = require('zlib');
+const { Transform, Writable } = require('stream');
+const { pipeline } = require('stream/promises');
 
 // 文件型密钥水合必须先于 AES_SECRET_KEY 的首次读取（scriptSecretHydration 门禁）：
 // 本模块被演练脚本 require，水合幂等，重复调用无害。
@@ -193,6 +196,55 @@ function fromSerializable(value) {
   return value;
 }
 
+/**
+ * 只验证、不写库：完整走完认证、解压和文档解析。源库落斧前必须先对全部快照跑完
+ * 这一遍，否则损坏密文/ gzip / EJSON 要到源集合清空之后才暴露。
+ */
+async function verifySnapshot(file) {
+  let plain = false;
+  await pipeline(
+    fsSync.createReadStream(file),
+    createSnapshotDecryptStream(() => {
+      plain = true;
+    }),
+    zlib.createGunzip(),
+    createSnapshotDocStream(),
+    new Writable({
+      objectMode: true,
+      write(_doc, _enc, cb) {
+        cb();
+      },
+    })
+  );
+  return { plain };
+}
+
+/** 对象键排序后再摘要：Mongo 回灌可能调整字段顺序，但字段顺序变化不等于内容损坏。 */
+function canonicalValue(value) {
+  if (Array.isArray(value)) return value.map(canonicalValue);
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const key of Object.keys(value).sort()) out[key] = canonicalValue(value[key]);
+    return out;
+  }
+  return value;
+}
+
+function updateSnapshotFingerprint(hash, doc) {
+  hash.update(JSON.stringify(canonicalValue(toSerializable(doc))) + '\n');
+}
+
+/** 与备份游标同样按 _id 排序，条数相同但字段或 BSON 类型不同会得到不同摘要。 */
+async function fingerprintCollection(collection) {
+  const hash = crypto.createHash('sha256');
+  let count = 0;
+  for await (const doc of collection.find({}).sort({ _id: 1 })) {
+    count += 1;
+    updateSnapshotFingerprint(hash, doc);
+  }
+  return { count, sha256: hash.digest('hex') };
+}
+
 module.exports = {
   BACKUP_MAGIC,
   GCM_IV_LEN,
@@ -202,4 +254,7 @@ module.exports = {
   createSnapshotDocStream,
   toSerializable,
   fromSerializable,
+  verifySnapshot,
+  updateSnapshotFingerprint,
+  fingerprintCollection,
 };

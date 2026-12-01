@@ -209,7 +209,7 @@ node scripts/record-rollback-drill.js \
 它会渲染成「## 三、实际演练记录」段末的一条 `### 演练 #N（…，自动登记）`，
 含每个集合的「快照条数 / 回灌后条数 / 是否一致」。
 
-> 脚本会**拒绝**登记 `applySource !== true` 的 manifest：只做快照、没清空并回灌的
+> 脚本会**拒绝**登记 `applySource !== true` 的 manifest：只做快照、没完成临时回灌与集合替换的
 > 一次运行不构成「回滚能力」证明，不该在留档里留下一条看起来正常、实际什么都没验的记录。
 > （同一坑在 `run-rollback-drill.js` 里也堵过一次：空快照时 0 === 0 会"验证通过"。）
 
@@ -254,9 +254,11 @@ node scripts/backup-integrity-patrol.js --drill-only
 
 五条纪律（缺一条就不要把这条 cron 装上去）：
 
-1. `ALLOWED_SOURCE_DB` 必须是**预发库名**：`--apply-source --yes` 会清空
-   `users / roles / permissions / auditlogs` 四个集合并回灌。指向错误库就是把
-   开发数据清空；指向生产库则直接违反「破坏性动作必须有人值守」的纪律。
+1. `ALLOWED_SOURCE_DB` 必须是**预发库名**：`--apply-source --yes` 会先把
+   `users / roles / permissions / auditlogs` 回灌到同库临时集合，复制原索引并校验内容摘要，
+   再通过 `renameCollection` 逐集合替换源集合。执行账号必须有同库建集合、建索引、rename 和
+   drop 权限；替换是**集合级原子操作，不是四集合全局事务**，中途失败必须按日志逐集合复核。
+   指向错误库就是覆盖开发数据；指向生产库则直接违反「破坏性动作必须有人值守」的纪律。
 2. 只允许预发/隔离库。生产环境的完整演练仍按第 4 节人工执行——
    无人值守的破坏性恢复演练不接受「反正有备份」作为理由。
 3. `--write` 只改工作树里的 `deployment/rollback-drill-record.md`，**不会自动提交**。

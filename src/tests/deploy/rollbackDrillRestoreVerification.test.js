@@ -41,13 +41,13 @@ const dbNameFrom = (uri) => {
 /**
  * 专用库隔离（2026-10-10，随机顺序门禁实测红后的修法）：
  * globalSetup 全局只起一个内存 mongod，所有套件共用同一个库名；而本套件的
- * seed()（以及受测脚本本身）会对目标库 deleteMany({}) 清空四个集合并回灌。
+ * seed() 预置专用库；受测脚本先回灌临时集合，再按集合 rename 替换源集合。
  * jest --randomize 固定 seed 门禁实测：与 security/chainResignPrecheck 并发
  * 执行时，后者的夹具行（action=zzq_a1..a3）被这里的清空抹掉，snapshot 从
  * 3 行变 0 行 ⇒ 假红（seed 20260917 复现一次；默认顺序与另两个种子当时
  * 未重叠，属时序性偶发，不是每次必红）。修法与 models/auditSparseIndexSemantics
  * .test.js 同族（该文件头记载了同一族竞态）：不碰共享库——在同一 mongod 上
- * 开后缀库，清空/回灌/断言全部只发生在专用库内。受测脚本按 URI 里的库名
+ * 开后缀库，临时回灌/替换/断言全部只发生在专用库内。受测脚本按 URI 里的库名
  * 作业（run-rollback-drill.js 的 dbNameFromUri），故隔离对断言零影响。
  */
 const DRILL_DB_SUFFIX = '_rollback_drill';
@@ -124,7 +124,7 @@ describe('run-rollback-drill.js --apply-source 的自查与护栏', () => {
     }
   });
 
-  test('1 清空+回灌后：脚本报告的 restored 逐集合等于快照数，库内实际条数一致', async () => {
+  test('1 临时回灌+集合替换后：脚本报告的 restored 逐集合等于快照数，库内实际条数一致', async () => {
     await seed();
     const r = run(['--apply-source', '--yes', '--backup-dir', backupDir]);
 
@@ -135,6 +135,8 @@ describe('run-rollback-drill.js --apply-source 的自查与护栏', () => {
     for (const name of COLLECTIONS) {
       expect(rep.collections[name].documents).toBe(SEED_COUNTS[name]);
       expect(rep.collections[name].restored).toBe(SEED_COUNTS[name]);
+      expect(rep.collections[name].sha256).toMatch(/^[a-f0-9]{64}$/);
+      expect(rep.collections[name].restoredSha256).toBe(rep.collections[name].sha256);
     }
     // ② 独立回读：不采信脚本自报的任何数字
     expect(await countAll()).toEqual({

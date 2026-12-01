@@ -42,6 +42,9 @@ const {
   createSnapshotDocStream,
   toSerializable,
   fromSerializable,
+  verifySnapshot,
+  updateSnapshotFingerprint,
+  fingerprintCollection,
 } = require('./rollbackSnapshot');
 
 // 破坏性操作护栏（fail-closed 库名白名单），与同族脚本共用同一份声明。
@@ -138,30 +141,22 @@ async function backupCollection(collection, file) {
   // 快照含 users / auditlogs 明文 PII：先 gzip（体积）再 AES-256-GCM（机密性 + 完整性）。
   // 顺序不能反——先加密再压缩几乎压不动。两步都在流上，顺序由管道表达。
   let count = 0;
+  const fingerprint = crypto.createHash('sha256');
   await pipeline(
-    Readable.from(collection.find({})),
+    // 与恢复后的内容摘要保持同一顺序，避免把自然顺序变化误判为数据损坏。
+    Readable.from(collection.find({}).sort({ _id: 1 })),
     new Transform({
       objectMode: true,
       transform(doc, _enc, cb) {
         count += 1;
+        updateSnapshotFingerprint(fingerprint, doc);
         cb(null, JSON.stringify(toSerializable(doc)) + '\n');
       },
     }),
     zlib.createGzip(),
     cipher,
-    // 末端落盘用 Writable 而不是无 yield 的 async generator（require-yield）：
-    // 「只消费不产出」的阶段本就是 Writable 的语义。
-    new Writable({
-      async write(chunk, _enc, cb) {
-        // 磁盘慢时不让上游无界堆积
-        if (!out.write(chunk)) await new Promise((resolve) => out.once('drain', resolve));
-        cb();
-      },
-      final(cb) {
-        out.end();
-        cb();
-      },
-    })
+    // 真实文件流直接进入 pipeline：等待 finish，并把 ENOSPC 等错误传回主流程。
+    out
   );
   // 回填真实 authTag（覆盖占位）：管道结束时 cipher.final() 已执行，tag 可用
   const handle = await fs.open(file, 'r+');
@@ -172,7 +167,7 @@ async function backupCollection(collection, file) {
   }
   // 文件必须是 0600（Windows 走 ACL 收紧）：mode 只在创建时生效，已有文件由 hardenPath 兜底。
   hardenPath(file, { isDir: false, log: (m) => console.warn(m) });
-  return count;
+  return { count, sha256: fingerprint.digest('hex') };
 }
 
 async function restoreCollection(collection, file) {
@@ -185,21 +180,7 @@ async function restoreCollection(collection, file) {
   // 被篡改的快照会先落库、后报错。因此两遍走——第一遍只解密+解压（吞掉明文，
   // 不写库）把认证跑完；第二遍在认证通过后才真正回灌。内存两遍都有界，
   // 代价只是多一次 CPU 解密/解压，对演练脚本可以接受。
-  let plain = false;
-  await pipeline(
-    fsSync.createReadStream(file),
-    createSnapshotDecryptStream(() => {
-      plain = true;
-    }),
-    zlib.createGunzip(),
-    // 只为把流走完：GCM 认证在解密流的 flush/final() 里完成。
-    // 用 Writable 表达「只消费不产出」的吞流段（见 backupCollection）。
-    new Writable({
-      write(_chunk, _enc, cb) {
-        cb();
-      },
-    })
-  );
+  const { plain } = await verifySnapshot(file);
   // 无魔数 ⇒ 改造前留下的明文快照。仍允许回灌（否则存量备份直接作废），
   // 但必须显式告警：这类文件意味着 PII 曾经以明文落过盘，属于需要处置的遗留物。
   if (plain) {
@@ -228,15 +209,60 @@ async function restoreCollection(collection, file) {
     // 逐条攒批的回灌段：同样是「只消费不产出」的 Writable 语义。
     new Writable({
       objectMode: true,
-      async write(doc, _enc, cb) {
+      write(doc, _enc, cb) {
         batch.push(doc);
-        if (batch.length >= RESTORE_BATCH_DOCS) await flushBatch();
-        cb();
+        if (batch.length < RESTORE_BATCH_DOCS) return cb();
+        // Promise 拒绝必须回到流回调，否则 bulkWrite 失败会脱离 pipeline 错误传播。
+        flushBatch().then(() => cb(), cb);
       },
     })
   );
   await flushBatch();
   return count;
+}
+
+const stagingNameFor = (name) => `__rollback_staging_${process.pid}_${name}`;
+
+/** 先把快照恢复到同库临时集合；源集合在所有临时集合验证通过前完全不动。 */
+async function stageRollbackCollection(database, name, file, expected) {
+  const stagingName = stagingNameFor(name);
+  const staging = database.collection(stagingName);
+  await staging.deleteMany({});
+  try {
+    await database.createCollection(stagingName);
+  } catch (error) {
+    if (error.codeName !== 'NamespaceExists') throw error;
+  }
+  // rename 会用临时集合替换源集合，索引必须先复制，否则 TTL/唯一约束会随替换丢失。
+  const indexes = await database
+    .collection(name)
+    .indexes()
+    .catch((error) => {
+      if (error.code === 26 || error.codeName === 'NamespaceNotFound') return [];
+      throw error;
+    });
+  const specs = indexes
+    .filter((index) => index.name !== '_id_')
+    .map(({ key, name, ...options }) => {
+      delete options.v;
+      delete options.ns;
+      return { key, name, ...options };
+    });
+  if (specs.length) await staging.createIndexes(specs);
+  await restoreCollection(staging, file);
+  const actual = await fingerprintCollection(staging);
+  if (actual.count !== expected.documents || actual.sha256 !== expected.sha256) {
+    throw new Error(`集合 ${name} 临时回灌的内容摘要不匹配，拒绝替换源集合`);
+  }
+  return stagingName;
+}
+
+async function replaceWithStagedCollection(database, name) {
+  await database.admin().command({
+    renameCollection: `${database.databaseName}.${stagingNameFor(name)}`,
+    to: `${database.databaseName}.${name}`,
+    dropTarget: true,
+  });
 }
 
 /**
@@ -322,7 +348,9 @@ if (require.main === module) {
       // 再追加 .enc 标明这是密文（不是能直接 gunzip 的 gzip）。
       const backupFile = path.join(backupDir, `${name}-${timestamp}.ndjson.gz.enc`);
       manifest.collections[name] = { file: path.basename(backupFile), documents: 0 };
-      manifest.collections[name].documents = await backupCollection(source, backupFile);
+      const snapshot = await backupCollection(source, backupFile);
+      manifest.collections[name].documents = snapshot.count;
+      manifest.collections[name].sha256 = snapshot.sha256;
     }
 
     const manifestFile = path.join(backupDir, `manifest-${timestamp}.json`);
@@ -330,21 +358,39 @@ if (require.main === module) {
     hardenPath(manifestFile, { isDir: false, log: (m) => console.warn(m) });
 
     if (applySource) {
-      for (const name of COLLECTIONS) {
-        const file = path.join(backupDir, manifest.collections[name].file);
-        await database.collection(name).deleteMany({});
-        await restoreCollection(database.collection(name), file);
-        // 「回灌成了多少条」必须由库回答，不能沿用脚本自己的读数。
-        // 原实现丢弃 restoreCollection 的返回值，manifest 里的 documents 是
-        // **删除之前**的计数——于是：快照之后、清空之前写入的文档被静默销毁，
-        // 报告上仍是「N 条已回滚」；bulkWrite 漏写、_id 冲突、集合被别的进程
-        // 清空，全都印一个 exit 0。演练的全部意义就是「回滚这条路真走得通」，
-        // 一个不自查的回滚演练比没有演练更糟。
-        manifest.collections[name].restored = await database.collection(name).countDocuments({});
+      try {
+        // 全部快照先认证、解压并解析，再逐集合回灌到临时集合；此阶段源集合只读。
+        for (const name of COLLECTIONS) {
+          await verifySnapshot(path.join(backupDir, manifest.collections[name].file));
+        }
+        for (const name of COLLECTIONS) {
+          await stageRollbackCollection(
+            database,
+            name,
+            path.join(backupDir, manifest.collections[name].file),
+            manifest.collections[name]
+          );
+        }
+        // 所有临时集合均通过内容校验后才逐集合原子替换，失败也不会留下空源集合。
+        for (const name of COLLECTIONS) await replaceWithStagedCollection(database, name);
+        for (const name of COLLECTIONS) {
+          const restored = await fingerprintCollection(database.collection(name));
+          manifest.collections[name].restored = restored.count;
+          manifest.collections[name].restoredSha256 = restored.sha256;
+        }
+      } finally {
+        // 已 rename 的临时名会不存在，drop 失败不影响已完成的集合级替换。
+        for (const name of COLLECTIONS) {
+          await database
+            .collection(stagingNameFor(name))
+            .drop()
+            .catch(() => {});
+        }
       }
-      manifest.restoreVerified = COLLECTIONS.every(
-        (name) => manifest.collections[name].restored === manifest.collections[name].documents
-      );
+      manifest.restoreVerified = COLLECTIONS.every((name) => {
+        const item = manifest.collections[name];
+        return item.restored === item.documents && item.restoredSha256 === item.sha256;
+      });
       manifest.totalSnapshotDocuments = COLLECTIONS.reduce(
         (sum, name) => sum + manifest.collections[name].documents,
         0
@@ -352,7 +398,9 @@ if (require.main === module) {
       // 空快照：0 === 0 会让上面的比对「验证通过」，但这次演练什么都没验。
       // 单独回显，避免演练记录里出现一条凭空的绿灯。
       if (manifest.restoreVerified && manifest.totalSnapshotDocuments === 0) {
-        console.warn('⚠ 各集合快照均为 0 条：本次清空/回灌没有回滚任何数据，不构成回滚能力证明。');
+        console.warn(
+          '⚠ 各集合快照均为 0 条：本次临时回灌/替换没有回滚任何数据，不构成回滚能力证明。'
+        );
       }
       // 验证结果补写回 manifest：它必须先于清空落盘（作为恢复抓手），
       // 再随结论更新一次，让落盘产物与 stdout 报告同口径。
@@ -374,6 +422,15 @@ if (require.main === module) {
   });
 }
 
-// 同型：导出纯函数供单测（不触发破坏性 IIFE），锁定 ObjectId/Date 往返无损
-// 与参数解析的严格性（未知参数/缺值必须报错，不能静默变成一次真落斧）。
-module.exports = { toSerializable, fromSerializable, parseArgs };
+// 导出供单测使用；require 本文件不会触发破坏性 IIFE。
+module.exports = {
+  toSerializable,
+  fromSerializable,
+  parseArgs,
+  backupCollection,
+  restoreCollection,
+  verifySnapshot,
+  fingerprintCollection,
+  stageRollbackCollection,
+  replaceWithStagedCollection,
+};

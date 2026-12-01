@@ -17,6 +17,7 @@ import 'element-plus/theme-chalk/el-message.css'
 import 'element-plus/theme-chalk/el-message-box.css'
 import 'element-plus/theme-chalk/el-notification.css'
 import i18n, { initialLocaleReady } from './i18n'
+import { showLocaleBootstrapFailure } from './i18n/bootstrapFallback'
 import { useAppStore, useAuthStore } from './store'
 import { initSessionSync } from './utils/sessionSync'
 import { initErrorHandling } from './utils/errorReporter'
@@ -80,14 +81,19 @@ initSessionSync((event) => {
 app.use(router)
 app.use(i18n)
 
-// P2-2：词表懒加载后，首帧渲染前必须等默认语言词表就位，否则登录页会闪现裸键。
-// 加载失败也要挂载（宁可短暂显示键名也不白屏），错误已在 setLocale 链路留痕。
+// 首选语言失败时 i18n 已尝试中文 fallback；两者都失败则展示独立重试界面，
+// 不再挂载一个 messages 为空、只能显示翻译键的应用。
 initialLocaleReady
-  .catch((error) => console.error('[i18n] 初始词表加载失败:', error))
-  .finally(() => {
-    // 挂载应用。下方 PROD 的 SW 注册/版本探测不依赖已挂载的 DOM，
-    // 在词表加载的空档先装配不改变行为。
+  .then((ready) => {
+    if (!ready) {
+      showLocaleBootstrapFailure()
+      return
+    }
     app.mount('#app')
+  })
+  .catch((error) => {
+    console.error('[i18n] 初始词表加载失败:', error)
+    showLocaleBootstrapFailure()
   })
 
 // —— 升级（2026-10-30）——

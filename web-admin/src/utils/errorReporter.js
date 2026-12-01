@@ -633,6 +633,12 @@ let flushInFlight = false
 function flush() {
   if (flushInFlight) return
   if (!reportUrl || pending.length === 0) return
+  // pagehide/显式调用可能早于定时器发生；接管调度权，否则后续成功续排和失败退避
+  // 都会被尚未到点的旧 flushTimer 短路。
+  if (flushTimer) {
+    clearTimeout(flushTimer)
+    flushTimer = null
+  }
   const batch = pending.slice(0, BATCH_SIZE)
   const body = JSON.stringify({ source: 'web-admin', entries: batch })
   const sent =
@@ -642,6 +648,8 @@ function flush() {
   if (sent) {
     pending = pending.slice(batch.length)
     flushRetryDelayMs = FLUSH_RETRY_BASE_MS
+    // 30 条队列每次只取 10 条；成功接受后继续排空，不等下一条错误或 pagehide。
+    if (pending.length > 0) scheduleFlush(0)
     return
   }
   flushInFlight = true
@@ -651,9 +659,12 @@ function flush() {
     body,
     keepalive: true,
   })
-    .then(() => {
+    .then((response) => {
+      // HTTP 拒绝/限流不是发送成功：保留批次并进入既有退避重试。
+      if (!response.ok) throw new Error(`collector responded ${response.status || 'error'}`)
       pending = pending.slice(batch.length)
       flushRetryDelayMs = FLUSH_RETRY_BASE_MS
+      if (pending.length > 0) scheduleFlush(0)
     })
     .catch(() => {
       // 收集端不可达：保留待发批次（静默避免二次干扰），并按退避重新排程——

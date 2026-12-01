@@ -194,3 +194,56 @@ describe('flush 失败后的退避重试', () => {
     expect(mod.getLoggedErrors().some((e) => e.message === 'retry entry')).toBe(true)
   })
 })
+
+describe('flush 的 HTTP 状态与后续批次续排', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+    vi.useRealTimers()
+  })
+
+  test('30 条队列在 sendBeacon 接受后自动续排，连续发完 3 批', async () => {
+    const beacon = vi.fn(() => true)
+    Object.defineProperty(navigator, 'sendBeacon', { value: beacon, configurable: true })
+    try {
+      const { app } = await setup()
+      for (let index = 0; index < 30; index += 1) entryVia(app, `batch entry ${index}`)
+
+      triggerFlush()
+      await vi.waitFor(() => expect(beacon).toHaveBeenCalledTimes(3))
+      const bodies = await Promise.all(beacon.mock.calls.map((call) => call[1].text()))
+      expect(
+        bodies.flatMap((body) => JSON.parse(body).entries.map((entry) => entry.message))
+      ).toEqual(Array.from({ length: 30 }, (_, index) => `batch entry ${index}`))
+    } finally {
+      delete navigator.sendBeacon
+    }
+  })
+
+  test('HTTP 503 不删除待发批次，退避后重发同一条目；恢复 2xx 才确认', async () => {
+    vi.useFakeTimers()
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, status: 503 })
+      .mockResolvedValueOnce({ ok: true, status: 200 })
+    vi.stubGlobal('fetch', fetchMock)
+    const { mod, app } = await setup()
+    entryVia(app, 'retry after 503')
+
+    triggerFlush()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock.mock.calls[1][1].body).toBe(fetchMock.mock.calls[0][1].body)
+    await vi.waitFor(() => expect(mod.__isFlushInFlight()).toBe(false))
+  })
+})

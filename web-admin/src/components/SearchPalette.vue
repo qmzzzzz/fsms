@@ -146,7 +146,6 @@ import {
   Refresh,
 } from '@element-plus/icons-vue'
 import { useAppStore } from '@/store'
-import { setLocale } from '@/i18n'
 import { haptic } from '@/utils/haptic'
 import zhCN from '@/i18n/locales/zh-CN'
 import enUS from '@/i18n/locales/en-US'
@@ -242,9 +241,7 @@ const actionItems = computed(() => [
     hint: locale.value === 'zh-CN' ? '中文' : 'English',
     run: () => {
       const next = locale.value === 'zh-CN' ? 'en-US' : 'zh-CN'
-      setLocale(next)
-      appStore.setLanguage(next)
-      locale.value = next
+      return appStore.setLanguage(next)
     },
   },
   {

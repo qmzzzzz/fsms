@@ -55,12 +55,19 @@ jest.mock('../../utils/logShipper', () => ({
 
 /**
  * 以给定环境变量集合**全新加载** logger，并捕获 winston 写到 stdout 的全部内容。
- * winston 的 Console transport 持有 process.stdout 对象本身、在调用点才取 .write，
- * 所以替换方法可以采到挂载期那两条 INFO/WARN。
+ * winston 的 Console transport 走 console._stdout；Jest 下它不等于 process.stdout。
+ * 必须捕获实际 sink，并有界等待异步写入后才能读挂载期那两条 INFO/WARN。
  * 返回的 transports 数量在加载结束时读取——loadLogger 会还原 env，
  * 计数只反映这次加载真正挂上了几个 transport。
  */
-const loadLogger = (env) => {
+const waitForOutput = async (chunks, expected, timeoutMs = 10000) => {
+  const deadline = Date.now() + timeoutMs;
+  while (!chunks.join('').includes(expected) && Date.now() < deadline) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+};
+
+const loadLogger = async (env, expectedOutput) => {
   jest.resetModules();
   mockTransportCtor.mockClear();
   const saved = {};
@@ -71,9 +78,10 @@ const loadLogger = (env) => {
   }
   const chunks = [];
   const realWarn = console.warn;
-  const realWrite = process.stdout.write;
+  const output = console._stdout || process.stdout;
+  const realWrite = output.write;
   console.warn = () => {};
-  process.stdout.write = (c) => {
+  output.write = (c) => {
     chunks.push(String(c));
     return true;
   };
@@ -84,8 +92,10 @@ const loadLogger = (env) => {
   } catch (e) {
     loadErr = e;
   }
+  if (expectedOutput) await waitForOutput(chunks, expectedOutput);
+  else await new Promise((resolve) => setImmediate(resolve));
   const transportCount = mod ? mod.transports.length : -1;
-  process.stdout.write = realWrite;
+  output.write = realWrite;
   console.warn = realWarn;
   for (const [k, v] of Object.entries(saved)) {
     if (v === undefined) delete process.env[k];
@@ -102,8 +112,11 @@ const BAD_URLS = ['not-a-url', 'htps://siem.example.test/ingest', 'file:///var/l
 const GOOD_URL = 'https://siem.example.test/ingest';
 
 describe('F-215 ①：挂载期解析 URL——坏 URL 不得挂载、不得报"已启用"', () => {
-  test.each(BAD_URLS)('坏 URL %s ⇒ 不构造 transport，报挂载失败且不报已启用', (bad) => {
-    const { mod, out } = loadLogger({ LOG_SHIPPING_URL: bad, LOG_SHIPPING_TOKEN: 't' });
+  test.each(BAD_URLS)('坏 URL %s ⇒ 不构造 transport，报挂载失败且不报已启用', async (bad) => {
+    const { mod, out } = await loadLogger(
+      { LOG_SHIPPING_URL: bad, LOG_SHIPPING_TOKEN: 't' },
+      MOUNT_FAILED
+    );
     expect(mod).toBeTruthy();
     // ① 构造函数压根不该被调用（更不该挂上定时器与 5000 行缓冲）
     expect(mockTransportCtor).not.toHaveBeenCalled();
@@ -114,47 +127,50 @@ describe('F-215 ①：挂载期解析 URL——坏 URL 不得挂载、不得报"
     expect(out).toMatch(/无效的 LOG_SHIPPING_URL|仅支持 http\/https/);
   });
 
-  test('对照臂：合法 URL 仍然挂载并报"已启用"（挂载期闸没有顺手把好的拦掉）', () => {
-    const { mod, out } = loadLogger({ LOG_SHIPPING_URL: GOOD_URL, LOG_SHIPPING_TOKEN: 't' });
+  test('对照臂：合法 URL 仍然挂载并报"已启用"（挂载期闸没有顺手把好的拦掉）', async () => {
+    const { mod, out } = await loadLogger(
+      { LOG_SHIPPING_URL: GOOD_URL, LOG_SHIPPING_TOKEN: 't' },
+      ENABLED
+    );
     expect(mockTransportCtor).toHaveBeenCalledTimes(1);
     expect(out).toContain(ENABLED);
     expect(out).not.toContain(MOUNT_FAILED);
     expect(mod).toBeTruthy();
   });
 
-  test('反向对照：一条都没配 ⇒ 既不构造也不报失败（"未启用"不是错误）', () => {
-    const { out } = loadLogger({ LOG_SHIPPING_URL: undefined });
+  test('反向对照：一条都没配 ⇒ 既不构造也不报失败（"未启用"不是错误）', async () => {
+    const { out } = await loadLogger({ LOG_SHIPPING_URL: undefined });
     expect(mockTransportCtor).not.toHaveBeenCalled();
     expect(out).not.toContain(ENABLED);
     expect(out).not.toContain(MOUNT_FAILED);
   });
 
-  test('transport 数量：坏 URL 一个都不加，好 URL 恰好加一个', () => {
-    const baseline = loadLogger({ LOG_SHIPPING_URL: undefined }).transports;
+  test('transport 数量：坏 URL 一个都不加，好 URL 恰好加一个', async () => {
+    const baseline = (await loadLogger({ LOG_SHIPPING_URL: undefined })).transports;
     expect(baseline).toBeGreaterThan(0);
     for (const bad of BAD_URLS) {
-      expect(loadLogger({ LOG_SHIPPING_URL: bad }).transports).toBe(baseline);
+      expect((await loadLogger({ LOG_SHIPPING_URL: bad })).transports).toBe(baseline);
     }
-    expect(loadLogger({ LOG_SHIPPING_URL: GOOD_URL }).transports).toBe(baseline + 1);
+    expect((await loadLogger({ LOG_SHIPPING_URL: GOOD_URL })).transports).toBe(baseline + 1);
   });
 });
 
 describe('F-215 ②：isShippingEnabled() 以实际挂载为准', () => {
-  test('未配置 ⇒ false', () => {
-    const { mod } = loadLogger({ LOG_SHIPPING_URL: undefined });
+  test('未配置 ⇒ false', async () => {
+    const { mod } = await loadLogger({ LOG_SHIPPING_URL: undefined });
     expect(typeof mod.isShippingEnabled).toBe('function');
     expect(mod.isShippingEnabled()).toBe(false);
   });
 
-  test('配置为坏 URL ⇒ false（这一档在修复前与"真的在送"完全无法区分）', () => {
+  test('配置为坏 URL ⇒ false（这一档在修复前与"真的在送"完全无法区分）', async () => {
     for (const bad of BAD_URLS) {
-      const { mod } = loadLogger({ LOG_SHIPPING_URL: bad });
+      const { mod } = await loadLogger({ LOG_SHIPPING_URL: bad });
       expect(mod.isShippingEnabled()).toBe(false);
     }
   });
 
-  test('配置为好 URL ⇒ true；摘掉 transport 后必须回到 false', () => {
-    const { mod } = loadLogger({ LOG_SHIPPING_URL: GOOD_URL });
+  test('配置为好 URL ⇒ true；摘掉 transport 后必须回到 false', async () => {
+    const { mod } = await loadLogger({ LOG_SHIPPING_URL: GOOD_URL });
     expect(mod.isShippingEnabled()).toBe(true);
     const mounted = mockTransportCtor.mock.instances[mockTransportCtor.mock.instances.length - 1];
     mod.remove(mounted);
@@ -162,8 +178,8 @@ describe('F-215 ②：isShippingEnabled() 以实际挂载为准', () => {
     expect(mod.isShippingEnabled()).toBe(false);
   });
 
-  test('判据不看 env：加载后把变量改成非法值，答案不得随之变化', () => {
-    const { mod } = loadLogger({ LOG_SHIPPING_URL: GOOD_URL });
+  test('判据不看 env：加载后把变量改成非法值，答案不得随之变化', async () => {
+    const { mod } = await loadLogger({ LOG_SHIPPING_URL: GOOD_URL });
     const saved = process.env.LOG_SHIPPING_URL;
     try {
       process.env.LOG_SHIPPING_URL = 'not-a-url';

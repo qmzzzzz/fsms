@@ -118,12 +118,11 @@ export const useAppStore = defineStore('app', {
       this.setThemeMode(enabled ? 'dark' : 'light')
     },
 
-    setLanguage(lang) {
-      // 单一入口（P3-09）：i18n 侧的 locale、<html lang> 与 localStorage 持久化
-      // 都在 setLocale 内同步完成；store 只镜像实际生效的 locale（含白名单回落）。
-      // P2-2 后 setLocale 仍同步切 locale，仅词表补载是异步的，镜像时机不变。
-      setLocale(lang)
-      this.language = getLocale()
+    async setLanguage(lang) {
+      // 组件只经此入口切换；词表提交成功后再镜像 store，失败时各状态保持原语言。
+      const changed = await setLocale(lang)
+      if (changed) this.language = getLocale()
+      return changed
     },
   },
 })

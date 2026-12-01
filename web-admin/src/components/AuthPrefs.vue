@@ -71,7 +71,6 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Monitor, Sunny, Moon, Operation, ArrowDown } from '@element-plus/icons-vue'
 import { useAppStore } from '@/store'
-import { setLocale } from '@/i18n'
 
 /**
  * 认证页偏好控件（主题 + 语言）
@@ -105,10 +104,7 @@ const onThemeCommand = (mode) => {
 const currentLang = computed(() => appStore.language || locale.value)
 const languageLabel = computed(() => (currentLang.value === 'en-US' ? 'English' : '中文'))
 
-const onLanguageCommand = (lang) => {
-  setLocale(lang)
-  appStore.setLanguage(lang)
-}
+const onLanguageCommand = (lang) => appStore.setLanguage(lang)
 </script>
 
 <style scoped>
