@@ -188,6 +188,31 @@ describe('含 dev 审计门禁：判据可证伪且与允许清单一致', () =>
     expect(r.offenders).toEqual([]);
   });
 
+  test('作用域：后端独有登记不误伤前端，但公告出现在前端仍未登记', () => {
+    const id = 'GHSA-qqqq-qqqq-qqqq';
+    const scoped = {
+      threshold: 'moderate',
+      entries: [{ id, reason: 'backend only', reviewBy: '2027-01-31', scope: 'backend' }],
+    };
+    const hit = reportOf({
+      glob: { severity: 'moderate', via: [advisory(id, 'glob', 'moderate')] },
+    });
+    const backend = evaluate({ report: hit, allowlist: scoped, today: TODAY, scope: 'backend' });
+    expect(backend.offenders).toEqual([]);
+    expect(backend.stale).toEqual([]);
+
+    const webClean = evaluate({
+      report: reportOf({}),
+      allowlist: scoped,
+      today: TODAY,
+      scope: 'web-admin',
+    });
+    expect(webClean.stale).toEqual([]);
+
+    const webHit = evaluate({ report: hit, allowlist: scoped, today: TODAY, scope: 'web-admin' });
+    expect(ids(webHit.offenders)).toEqual([id]);
+  });
+
   test('id 解析：优先取 url 末段的 GHSA 号，取不到才回退数字 source', () => {
     expect(
       advisoryId({ url: 'https://github.com/advisories/GHSA-aaaa-bbbb-cccc', source: 42 })
@@ -222,6 +247,11 @@ describe('含 dev 审计门禁：判据可证伪且与允许清单一致', () =>
       expect(() => loadAllowlist(tmp)).toThrow(/YYYY-MM-DD/);
       write({ threshold: 'nope', entries: [] });
       expect(() => loadAllowlist(tmp)).toThrow(/threshold/);
+      write({
+        threshold: 'moderate',
+        entries: [{ id: 'GHSA-x', reason: 'r', reviewBy: '2027-01-31', scope: 'all' }],
+      });
+      expect(() => loadAllowlist(tmp)).toThrow(/scope/);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

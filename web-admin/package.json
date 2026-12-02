@@ -38,6 +38,9 @@
     "vue-router": "^4.6.4",
     "zod": "^4.6.7"
   },
+  "overrides": {
+    "ws": "^8.23.1"
+  },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@vitejs/plugin-vue": "^6.0.10",

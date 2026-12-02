@@ -113,19 +113,21 @@ function collectRootAdvisories(report) {
  * @param {object} p.allowlist 允许清单（threshold + entries）
  * @param {string} p.today     YYYY-MM-DD，用于判定 reviewBy 是否过期
  */
-function evaluate({ report, allowlist, today }) {
+function evaluate({ report, allowlist, today, scope = 'backend' }) {
   const advisories = collectRootAdvisories(report);
   const thresholdRank = SEVERITY_RANK[allowlist.threshold];
   const gate = advisories.filter((a) => a.rank >= thresholdRank);
   const gateIds = new Set(gate.map((a) => a.id));
-  const registered = new Set(allowlist.entries.map((e) => e.id));
+  const entries = allowlist.entries.filter((e) => !e.scope || e.scope === scope);
+  const registered = new Set(entries.map((e) => e.id));
   return {
     threshold: allowlist.threshold,
     advisories,
     gate,
+    entryCount: entries.length,
     offenders: gate.filter((a) => !registered.has(a.id)),
-    expired: allowlist.entries.filter((e) => e.reviewBy < today),
-    stale: allowlist.entries.filter((e) => !gateIds.has(e.id)),
+    expired: entries.filter((e) => e.reviewBy < today),
+    stale: entries.filter((e) => !gateIds.has(e.id)),
   };
 }
 
@@ -138,6 +140,8 @@ function loadAllowlist(file) {
     if (!e.id || !e.reason) throw new Error(`清单项缺 id/reason：${JSON.stringify(e)}`);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(String(e.reviewBy)))
       throw new Error(`清单项 ${e.id} 的 reviewBy 必须是 YYYY-MM-DD`);
+    if (e.scope && !['backend', 'web-admin'].includes(e.scope))
+      throw new Error(`清单项 ${e.id} 的 scope 必须是 backend 或 web-admin`);
   }
   return raw;
 }
@@ -228,7 +232,7 @@ function reportOffenders(r) {
 }
 
 /** @returns {number} 退出码（0=通过 / 1=策略违规 / 2=用法或 IO 错误） */
-function run({ reportFile, allowlistFile, today, allowMissingDetails = false }) {
+function run({ reportFile, allowlistFile, today, scope = 'backend', allowMissingDetails = false }) {
   let allowlist;
   let report;
   try {
@@ -248,7 +252,7 @@ function run({ reportFile, allowlistFile, today, allowMissingDetails = false }) 
     return 2;
   }
 
-  const r = evaluate({ report, allowlist, today });
+  const r = evaluate({ report, allowlist, today, scope });
   const counts = reconcileReportCounts(report);
 
   console.log(`[含 dev 依赖审计] 包维度：${JSON.stringify(report.metadata.vulnerabilities)}`);
@@ -274,7 +278,9 @@ function run({ reportFile, allowlistFile, today, allowMissingDetails = false }) 
     return 1;
   }
 
-  console.log(`\n✅ 含 dev 依赖审计通过（未登记 0，清单 ${allowlist.entries.length} 条全部有效）`);
+  console.log(
+    `\n✅ 含 dev 依赖审计通过（scope=${scope}，未登记 0，清单 ${r.entryCount} 条全部有效）`
+  );
   return 0;
 }
 
@@ -286,7 +292,8 @@ const registered = (r, a) => !r.offenders.includes(a);
  * 旗标在末尾（value===undefined）、下一个 token 是另一面旗标（value 以 -- 开头）、
  * `--flag=` 空内联值（value===''）。返回 null 表示不缺值。 */
 const missingValueError = (flag, value, inline) => {
-  if (flag !== '--report' && flag !== '--allowlist' && flag !== '--today') return null;
+  if (flag !== '--report' && flag !== '--allowlist' && flag !== '--today' && flag !== '--scope')
+    return null;
   if (value === undefined || value === '' || (inline === undefined && value.startsWith('--')))
     return `参数 ${flag} 缺少值：请写成 ${flag} <值>（如 --today 2026-11-18、--report .audit-all.json）。缺值会静默改变判定方向，拒绝执行`;
   return null;
@@ -297,6 +304,7 @@ function parseArgs(argv) {
     reportFile: '.audit-all.json',
     allowlistFile: DEFAULT_ALLOWLIST,
     today: new Date().toISOString().slice(0, 10),
+    scope: 'backend',
   };
   for (let i = 0; i < argv.length; i += 1) {
     // 只在**第一个** `=` 处切开：split('=') 会把值里后续的 `=` 也当分隔符，
@@ -315,13 +323,17 @@ function parseArgs(argv) {
     if (flag === '--report') opts.reportFile = value;
     else if (flag === '--allowlist') opts.allowlistFile = value;
     else if (flag === '--today') opts.today = value;
-    else if (flag === '--allow-missing-details') {
+    else if (flag === '--scope') {
+      if (!['backend', 'web-admin'].includes(value))
+        return { error: `参数 --scope 只支持 backend / web-admin，收到：${value}` };
+      opts.scope = value;
+    } else if (flag === '--allow-missing-details') {
       // 布尔开关：不带值，故把多读的那一位还回去
       if (inline === undefined) i -= 1;
       opts.allowMissingDetails = true;
     } else
       return {
-        error: `未知参数：${written}（支持 --report / --allowlist / --today / --allow-missing-details）`,
+        error: `未知参数：${written}（支持 --report / --allowlist / --today / --scope / --allow-missing-details）`,
       };
   }
   return opts;

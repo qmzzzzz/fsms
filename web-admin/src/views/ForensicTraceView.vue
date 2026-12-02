@@ -616,6 +616,12 @@
         </button>
       </template>
     </el-dialog>
+
+    <ReauthDialog
+      v-model="reauthVisible"
+      :submitting="reauthSubmitting"
+      @submit="handleReauthSubmit"
+    />
   </div>
 </template>
 
@@ -631,6 +637,9 @@ import { useLatestRequest } from '@/composables/useLatestRequest'
 import { actionLabel } from '@/utils/auditLabels'
 import { triggerReasonLabel, triggerCodeOf } from '@/utils/forensicLabels'
 import { copyText } from '@/utils/copyText'
+import { REAUTH_TICKET_ERROR_CODES, readReauthErrorCode } from '@/utils/reauthError'
+import { markReauthVerified } from '@/utils/reauthTicket'
+import ReauthDialog from '@/components/ReauthDialog.vue'
 
 const { t } = useI18n()
 const { hasPerm } = usePermission()
@@ -687,6 +696,40 @@ const resultCardRef = ref(null)
 // 发起查询时的判据快照：表单改了但没重查时，回显仍对应「眼前这份结果」
 const lastCriteria = ref(null)
 const copyingLink = ref(false)
+
+// L4 读取/导出统一走会话级二次验证；客户端不保存可重放票据。
+const reauthVisible = ref(false)
+const reauthSubmitting = ref(false)
+const pendingReauthTags = new Set()
+const requireReauth = (tag) => {
+  pendingReauthTags.add(tag)
+  reauthVisible.value = true
+}
+
+const handleReauthSubmit = async (credential) => {
+  reauthSubmitting.value = true
+  try {
+    const res = await api.security.createReauthTicket(credential)
+    if (!res?.data?.data) return
+    markReauthVerified()
+    const tags = [...pendingReauthTags]
+    pendingReauthTags.clear()
+    reauthVisible.value = false
+    for (const tag of tags) {
+      if (tag === 'trace') handleTrace()
+      else if (tag === 'clusters') loadClusters()
+      else if (tag === 'export') handleExport()
+    }
+  } catch (_) {
+    // 凭据错误由响应拦截器提示，弹层保持打开便于重试。
+  } finally {
+    reauthSubmitting.value = false
+  }
+}
+
+watch(reauthVisible, (visible) => {
+  if (!visible) pendingReauthTags.clear()
+})
 
 // 重入锁：与 tracing 分开、**同步**置位。tracing 要等 DOM 重渲染才对按钮生效，
 // 同一 tick 连点会全部进入 handler 并发出多个请求。
@@ -833,6 +876,10 @@ const handleTrace = async ({ scrollToResult = false } = {}) => {
   } catch (e) {
     if (isCanceledError(e)) return
     if (!isCurrent()) return
+    if (REAUTH_TICKET_ERROR_CODES.includes(await readReauthErrorCode(e))) {
+      requireReauth('trace')
+      return
+    }
     // 失败必须可见：保留上次结果并标注为上次数据，绝不把失败画成「没有记录」
     traceError.value = true
     hasQueried.value = true
@@ -873,10 +920,8 @@ const resetCriteria = () => {
 const clusterQuery = reactive({ windowHours: 24, minHits: 20, minIps: 4 })
 const clustersLoading = ref(false)
 const clustersError = ref(false)
-// 聚类端点后端要 security:config（forensicRoutes.js 的 checkPermission），而本页路由只要
-// security:audit：不先过这道判据就发请求，只有 audit 的用户会拿到一个注定 403 的响应，
-// 面板先把"没权限"渲染成 loading、再渲染成"聚类查询失败"——把权限差距伪装成后端故障。
-const canSeeClusters = computed(() => hasPerm('security:config'))
+// 聚类与溯源读取同一 L4 模型：权限和二次验证口径均为 security:audit + reauth。
+const canSeeClusters = computed(() => hasPerm('security:audit'))
 const clusters = ref(null)
 const clusterRows = computed(() => clusters.value?.segments || [])
 let clustersSubmitting = false
@@ -907,6 +952,10 @@ const loadClusters = async () => {
   } catch (e) {
     if (isCanceledError(e)) return
     if (!isCurrent()) return
+    if (REAUTH_TICKET_ERROR_CODES.includes(await readReauthErrorCode(e))) {
+      requireReauth('clusters')
+      return
+    }
     clustersError.value = true
   } finally {
     if (isCurrent()) clustersLoading.value = false
@@ -1254,6 +1303,10 @@ const handleExport = async () => {
     ElMessage.success(t('forensic.exportSuccess', { count: pkg.count ?? 0 }))
   } catch (e) {
     if (isCanceledError(e)) return
+    if (REAUTH_TICKET_ERROR_CODES.includes(await readReauthErrorCode(e))) {
+      requireReauth('export')
+      return
+    }
     // FORENSIC_EXPORT_NO_SECRET 已在拦截器按码翻译成「未配置密钥，请联系管理员」；
     // 这里不再叠加一条笼统文案，避免把具体原因盖掉。
   } finally {

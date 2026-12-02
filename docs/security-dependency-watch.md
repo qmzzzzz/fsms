@@ -302,12 +302,16 @@ exceljs → archiver@5.3.2 → archiver-utils@2.1.0 → glob@7.2.3 → minimatch
   水印行、工作簿属性。**不写** ZIP64（>4 GiB 会截断 u32）、多表、合并、公式、图片、
   数字格式；**不读**归档，故不存在"畸形归档"类缺陷（对照 fflate@0.8.2 的
   `GHSA-px8p-9vwx-vf98` 就在 `unzipSync` 里）；
-- 含 dev 的完整树仍有 `GHSA-3g3m-2fjr-6pw4`（glob）与 `GHSA-g3hv-75wg-m249`（minimatch）两条
+- 当时含 dev 的完整树仍有 `GHSA-3g3m-2fjr-6pw4`（glob）与 `GHSA-g3hv-75wg-m249`（minimatch）两条
   moderate，全部 `dev=true`、生产树 0 条。来源是
   `eslint@10.14.0` / `jest@30.5.2` / `nodemon@3.1.14`——三者 latest 全部把 minimatch 钉在 `<11`，
   **升级无法消除**；npm 的 fixAvailable 只会给「exceljs 降到 4.1.1 / eslint 降到 4.0.0」这类
-  破坏工具链的假选项。两条已按 moderate=90 天的 SLA 登记进 `deployment/audit-allowlist.json`
-  （`reviewBy=2027-02-01`，到期即红；上游修好会在报告里消失，闸判「陈旧」强制删行）；
+  破坏工具链的假选项。两条已按 moderate=90 天的 SLA 登记进 `deployment/audit-allowlist.json`；
+- 2026-12-03 复核：根与 web-admin 生产树均为 0 条；`engine.io@6.6.13`、`ws@8.23.1`、
+  `cross-spawn@7.1.2`、`terser@5.51.4` 已消除原高危/严重公告。开发树现存
+  `GHSA-c859-jr93-m5j4`（minimatch.escape）与后端独有的 `GHSA-qxr8-q827-836c`（glob ignore）
+  也按同一 SLA 登记，`reviewBy=2027-02-01`。共享清单通过 `--scope backend|web-admin`
+  区分树范围：未授权树出现该公告仍判未登记，授权树公告消失仍判陈旧，不以作用域豁免门禁。
 - follow-redirects（`GHSA-mrwp-f3q8-3g9p`，high）已于 2026-11-03 以 `npm update follow-redirects`
   升到 `1.16.2` 消除（落在 `mongodb-memory-server-core` 的 `^1.16.0` 范围内），含 dev 全树
   30 → 29 条，生产树保持 0 条；

@@ -66,7 +66,7 @@ describe('AUDIT_VIEWER 只读审计角色（A6 职责分离）', () => {
     const declared = defaultRoles.find((r) => r.code === 'AUDIT_VIEWER');
     expect(declared).toBeDefined();
     expect(declared.isBuiltIn).toBe(true);
-    // level 9 = 全量数据范围（middleware/rbac.js:169）；与 SECURITY_ADMIN 同档会让
+    // level 9 = 全量数据范围（middleware/rbac.js:150）；与 SECURITY_ADMIN 同档会让
     // 这个角色看不到本部门之外的审计记录，拆分就失去意义
     expect(declared.level).toBe(9);
 

@@ -29,6 +29,7 @@ const clusters = vi.fn()
 const requestBan = vi.fn()
 const confirmBan = vi.fn()
 const exportForensic = vi.fn()
+const createReauthTicket = vi.fn()
 
 vi.mock('@/utils/api', () => ({
   api: {
@@ -38,12 +39,15 @@ vi.mock('@/utils/api', () => ({
       requestPoolBan: (...a) => requestBan(...a),
       confirmPoolBan: (...a) => confirmBan(...a),
       exportForensic: (...a) => exportForensic(...a),
+      createReauthTicket: (...a) => createReauthTicket(...a),
     },
   },
   apiClient: { get: (...a) => get(...a), post: (...a) => post(...a), delete: vi.fn() },
   isCanceledError: (e) => Boolean(e && e.code === 'ERR_CANCELED'),
   isHandledApiError: () => false,
 }))
+const encryptPassword = vi.fn((value) => Promise.resolve('ENC:' + value))
+vi.mock('@/utils/loginCipher', () => ({ encryptPassword: (...a) => encryptPassword(...a) }))
 vi.mock('element-plus/es/components/message/index.mjs', () => ({
   ElMessage: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
 }))
@@ -477,25 +481,20 @@ describe('ForensicTraceView · 聚类与封段入口', () => {
     expect(r1.textContent).toContain(i18n.global.t('forensic.noRecommendBan'))
   })
 
-  test('只有 security:audit ⇒ 不发聚类请求，空态明示"无权限"而不是"查询失败"或"没有网段"', async () => {
+  test('只有 security:config ⇒ 不发聚类请求，空态明示"无权限"而不是"查询失败"或"没有网段"', async () => {
     clusters.mockImplementation(() => Promise.resolve(clustersBody([clusterRow()])))
-    const c = mountView([AUDIT])
+    const c = mountView([CONFIG])
     await flush(8)
-    // 聚类端点后端要 security:config：没这道判据就会先发一个注定 403 的请求，
-    // 把"权限不足"渲染成"聚类查询失败"（= 把权限差距伪装成后端故障）。
+    // 聚类是 L4 只读取证：security:config 只负责封段，不得替代 security:audit 读取。
     expect(clusters).not.toHaveBeenCalled()
     expect(c.text()).toContain(i18n.global.t('forensic.clustersForbidden'))
     expect(c.text()).not.toContain(i18n.global.t('forensic.clustersError'))
     expect(c.text()).not.toContain(i18n.global.t('forensic.clustersEmpty'))
-    const banBtn = c
-      .findAll('.glass-btn')
-      .find((b) => b.textContent.trim() === i18n.global.t('forensic.banAction'))
-    expect(banBtn).toBeUndefined()
   })
 
-  test('对照：带上 security:config ⇒ 照常发起聚类并渲染（上面的"不发请求"不是恒真）', async () => {
+  test('对照：带上 security:audit ⇒ 照常发起聚类并渲染（上面的"不发请求"不是恒真）', async () => {
     clusters.mockImplementation(() => Promise.resolve(clustersBody([clusterRow()])))
-    const c = mountView([AUDIT, CONFIG])
+    const c = mountView([AUDIT])
     await flush(8)
     await waitFor(() => rowsOf(c, 'forensic-clusters').length === 1, { message: '聚类一行' })
     expect(clusters).toHaveBeenCalledTimes(1)
@@ -1267,6 +1266,48 @@ describe('ForensicTraceView · 深链与判据回显', () => {
     } finally {
       delete navigator.clipboard
     }
+  })
+})
+
+describe('ForensicTraceView · L4 二次验证', () => {
+  test('溯源 401 REQUIRED：弹身份验证，通过后只重放被拦截的查询', async () => {
+    clusters.mockResolvedValue(clustersBody([]))
+    createReauthTicket.mockResolvedValue({ data: { data: { ticket: 't1', expiresIn: 300 } } })
+    let attempts = 0
+    trace.mockImplementation(() => {
+      attempts += 1
+      if (attempts === 1) {
+        return Promise.reject({
+          response: { data: { errors: { errorCode: 'REAUTH_TICKET_REQUIRED' } } },
+        })
+      }
+      return Promise.resolve(traceBody())
+    })
+    const c = mountView([AUDIT])
+    await flush(8)
+    await doTrace(c)
+    await waitFor(() => trace.mock.calls.length === 1, { message: '首次溯源已被服务端拒绝' })
+
+    const stepUpDlg = () =>
+      Array.from(document.body.querySelectorAll('.el-dialog')).find(
+        (d) => d.querySelector('.el-dialog__title')?.textContent.trim() === '验证身份'
+      )
+    await waitFor(() => stepUpDlg(), { message: '二次验证弹层打开' })
+    const dlg = stepUpDlg()
+    setInput(dlg.querySelector('input'), 'secret')
+    await flush(2)
+    const confirm = Array.from(dlg.querySelectorAll('.el-dialog__footer .glass-btn')).find(
+      (b) => b.textContent.trim() === '确定'
+    )
+    expect(confirm).toBeTruthy()
+    click(confirm)
+
+    await waitFor(() => trace.mock.calls.length === 2, { message: '验证后重放原查询' })
+    await waitFor(() => rowsOf(c, 'forensic-timeline').length === 1, { message: '结果正常渲染' })
+    expect(createReauthTicket).toHaveBeenCalledWith({ encCurrentPassword: 'ENC:secret' })
+    expect(clusters).toHaveBeenCalledTimes(1)
+    expect(ElMessage.error).not.toHaveBeenCalled()
+    expect(c.errors).toEqual([])
   })
 })
 

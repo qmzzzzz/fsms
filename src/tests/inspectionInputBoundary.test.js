@@ -7,7 +7,7 @@
  *   - `start` 写的是常量与服务端时刻，没有用户可控值；
  *   - `complete`/`review`/`cancel` 写的每个用户字段，路由都先过
  *     `completeValidation`/`reviewValidation`/`cancelValidation`
- *     （routes/inspectionRoutes.js:336/366/405 已挂载，非只登记不接线），
+ *     （routes/inspectionRoutes.js:346/373/412 已挂载，非只登记不接线），
  *     而四个处理器的 `validationResult` 判空都在 `getInspectionById` **之前**，
  *     所以被拒的请求连文档都不会被读到，更谈不上写；
  *   - `services/InspectionService.js` 里 `cancelValidation` 的注释（:371-384）

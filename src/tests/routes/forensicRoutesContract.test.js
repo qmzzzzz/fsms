@@ -16,6 +16,7 @@
 const request = require('supertest');
 const jwt = require('jsonwebtoken');
 const mongoose = require('mongoose');
+const { reauthHeaders } = require('../helpers/reauthTicket');
 
 const stamp = `zfrc${Date.now()}`.slice(-10);
 const BASE = '/api/security/forensic';
@@ -82,11 +83,18 @@ describe('取证溯源接口契约（T5/T6）', () => {
     request(app)
       .get(BASE + p)
       .set('Authorization', `Bearer ${token}`)
+      .set(reauthHeaders(token))
       .query(q || {});
   const post = (p, b) =>
     request(app)
       .post(BASE + p)
       .set('Authorization', `Bearer ${token}`)
+      .send(b);
+  const postExport = (b) =>
+    request(app)
+      .post(BASE + '/export')
+      .set('Authorization', `Bearer ${token}`)
+      .set(reauthHeaders(token))
       .send(b);
   const postFrom = (p, b, ip) =>
     request(app)
@@ -104,6 +112,25 @@ describe('取证溯源接口契约（T5/T6）', () => {
       .send({ cidr: '0.0.0.0/0' });
     expect(bad.status).toBe(401);
     expect(bad.body.errors && bad.body.errors.errorCode).not.toBe('VALIDATION_FAILED');
+  });
+
+  test('L4 读取与导出：无二次验证票据必须 401', async () => {
+    const cases = [
+      { method: 'get', path: '/trace', query: { ip: '203.0.113.77' } },
+      { method: 'get', path: '/clusters', query: { windowHours: 48 } },
+      { method: 'post', path: '/export', body: { ip: '203.0.113.77' } },
+    ];
+
+    for (const item of cases) {
+      const req =
+        item.method === 'get'
+          ? request(app).get(BASE + item.path)
+          : request(app).post(BASE + item.path);
+      req.set('Authorization', `Bearer ${token}`);
+      const res = await (item.method === 'get' ? req.query(item.query) : req.send(item.body));
+      expect(res.status).toBe(401);
+      expect(res.body.errors?.errorCode).toBe('REAUTH_TICKET_REQUIRED');
+    }
   });
 
   test('2 三个维度都不给 → 400，不能靠「查全部」绕过判据', async () => {
@@ -364,7 +391,7 @@ describe('取证溯源接口契约（T5/T6）', () => {
     delete process.env.FORENSIC_EXPORT_SECRET;
     delete process.env.AUDIT_HMAC_SECRET;
     try {
-      const res = await post('/export', { ip: '203.0.113.77' });
+      const res = await postExport({ ip: '203.0.113.77' });
       expect(res.status).toBe(400);
       expect(res.body.errors.errorCode).toBe('FORENSIC_EXPORT_NO_SECRET');
       expect(res.body.data).toBeUndefined();

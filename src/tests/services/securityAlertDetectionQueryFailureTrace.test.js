@@ -10,7 +10,7 @@
  * 一旦这些查询抛（DB 瞬断、缓冲超时、CastError），函数就整体 reject，而所有调用方
  * 都是空 catch 形态：
  *   - `services/authService.js` 五处 `await checkBruteForce(...).catch(() => {})`
- *   - `middleware/rbac.js:77` `void checkPermissionAbuse(...).catch(() => {})`
+ *   - `middleware/rbac.js:89` `void checkPermissionAbuse(...).catch(() => {})`
  * ⇒ 结果是**渐进式封禁与权限滥用告警在 DB 抖动期整体失效，而日志里一行痕迹都没有**：
  * 运维看到的现象是"自动封禁怎么今天没动静"，代码看到的现象是"这里有 catch，应该没事"。
  * 已实测：把 `AuditLog.countDocuments` 换成 rejected 后调用 checkBruteForce，

@@ -1090,6 +1090,7 @@ const handleReauthSubmit = async (credential) => {
       if (tag === 'logs') loadData()
       else if (tag === 'alerts') loadAlerts()
       else if (tag === 'forensic') exportForensic()
+      else if (tag === 'export') exportLogs()
       // 详情弹层可能已被关闭：此时 id 已清空，重放一个看不见的请求没有意义
       else if (tag === 'detail' && detailDialog.id) loadDetail(detailDialog.id)
     }
@@ -1366,6 +1367,10 @@ const exportLogs = async () => {
     // FE-L1：路由切换 abort 的在途请求不提示（用户已到达新页面）
     if (isCanceledError(e)) return
     // P2-56：blob 形态的错误体在 e.response.data 中，统一提取（含码化翻译）
+    if (REAUTH_TICKET_ERROR_CODES.includes(await readReauthErrorCode(e))) {
+      requireReauth('export')
+      return
+    }
     ElMessage.error(await extractBlobErrorMessage(e?.response?.data, t('messages.exportFailed')))
   } finally {
     exporting.value = false

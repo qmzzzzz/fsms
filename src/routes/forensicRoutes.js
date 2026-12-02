@@ -3,7 +3,7 @@
 const express = require('express');
 const router = express.Router();
 const { body, query } = require('express-validator');
-const { authenticate, checkPermission } = require('../middleware');
+const { authenticate, checkPermission, requireReauthTicket } = require('../middleware');
 const { strictLimiter } = require('../middleware/rateLimit');
 const { consumeValidation } = require('../middleware/validateQuery');
 const forensicController = require('../controllers/forensicController');
@@ -24,16 +24,18 @@ router.get(
   '/trace',
   authenticate,
   checkPermission('security:audit'),
+  requireReauthTicket(),
   strictLimiter, // 与同族读面（audit-logs 族）对齐：溯源是多集合回扫聚合，重资源读
   ...traceValidation,
   forensicController.getTrace
 );
 
-// GET /clusters：IP 池聚类候选（轮换池建议封段，共享出口只报不建议），Private [security:config]
+// GET /clusters：读取 L4 ForensicCapture 的聚类候选，Private [security:audit + reauth]
 router.get(
   '/clusters',
   authenticate,
-  checkPermission('security:config'),
+  checkPermission('security:audit'),
+  requireReauthTicket(),
   strictLimiter, // 与 /trace 同款：聚类按时间窗聚合全量审计行，重资源读
   query('windowHours').optional({ values: 'falsy' }).isInt({ min: 1, max: 720 }),
   query('minHits').optional({ values: 'falsy' }).isInt({ min: 1, max: 100000 }),
@@ -73,6 +75,7 @@ router.post(
   '/export',
   authenticate,
   checkPermission('security:audit'),
+  requireReauthTicket(),
   strictLimiter,
   body('ip').optional({ values: 'falsy' }).isString().trim().isLength({ max: 64 }),
   body('fingerprint').optional({ values: 'falsy' }).isString().trim().isLength({ max: 128 }),

@@ -13,6 +13,7 @@
 const request = require('supertest');
 const jwt = require('jsonwebtoken');
 const mongoose = require('mongoose');
+const { reauthHeaders } = require('../helpers/reauthTicket');
 
 describe('/api/reports/export?type=audit 权限闸门', () => {
   let app;
@@ -85,10 +86,13 @@ describe('/api/reports/export?type=audit 权限闸门', () => {
     }
   });
 
-  const exportAs = (key, qs) =>
-    request(app)
+  const exportAs = (key, qs, { reauth = false } = {}) => {
+    const req = request(app)
       .get(`/api/reports/export?${qs}`)
       .set('Authorization', `Bearer ${actors[key].token}`);
+    if (reauth) req.set(reauthHeaders(actors[key].token));
+    return req;
+  };
 
   test('仅持 report:export → audit 导出被 403 拒绝并带错误码', async () => {
     const res = await exportAs('exportOnly', 'type=audit&format=xlsx');
@@ -97,10 +101,16 @@ describe('/api/reports/export?type=audit 权限闸门', () => {
     expect(res.body.errors?.errorCode).toBe('AUDIT_EXPORT_REQUIRES_AUDIT_PERM');
   });
 
-  test('同时持 security:audit → audit 导出放行', async () => {
-    const res = await exportAs('exportAndAudit', 'type=audit&format=xlsx');
+  test('同时持 security:audit 与有效二次验证票据 → audit 导出放行', async () => {
+    const res = await exportAs('exportAndAudit', 'type=audit&format=xlsx', { reauth: true });
     // 200（有数据）或 404（无数据）都算通过闸门；关键是不再 403
     expect(res.status).not.toBe(403);
+  });
+
+  test('双权限但无二次验证票据 → 401，不能经 XLSX 旁路读取审计日志', async () => {
+    const res = await exportAs('exportAndAudit', 'type=audit&format=xlsx');
+    expect(res.status).toBe(401);
+    expect(res.body.errors?.errorCode).toBe('REAUTH_TICKET_REQUIRED');
   });
 
   test('业务类型导出不受本次加固影响（仍只需 report:export）', async () => {

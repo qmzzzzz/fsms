@@ -344,7 +344,7 @@ jobs:
         # `.audit-all.json` 命中 .gitignore 的 `.audit-*`，不会污染 git status。
         run: |
           npm audit --audit-level=moderate --json > .audit-all.json || true
-          node scripts/check-audit-allowlist.js --report .audit-all.json
+          node scripts/check-audit-allowlist.js --report .audit-all.json --scope backend
 
       - name: Audit web-admin dependencies
         working-directory: web-admin
@@ -362,7 +362,7 @@ jobs:
         working-directory: web-admin
         run: |
           npm audit --audit-level=moderate --json > .audit-all.json || true
-          node ../scripts/check-audit-allowlist.js --report .audit-all.json
+          node ../scripts/check-audit-allowlist.js --report .audit-all.json --scope web-admin
 
   secret-scan:
     runs-on: ubuntu-latest

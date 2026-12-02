@@ -6,7 +6,12 @@
 const express = require('express');
 const router = express.Router();
 const reportController = require('../controllers/reportController');
-const { authenticate, checkPermission, requireReAuthentication } = require('../middleware');
+const {
+  authenticate,
+  checkPermission,
+  requireReAuthentication,
+  requireReauthTicket,
+} = require('../middleware');
 const { strictLimiter, reauthLimiter, reauthUserLimiter } = require('../middleware/rateLimit');
 const { reauthCredentialValidation } = require('../middleware/security/reauthCredentialRules');
 const { consumeValidation } = require('../middleware/validateQuery');
@@ -25,6 +30,20 @@ const forceMaskPii = (req, res, next) => {
   req.forceMaskPii = true;
   next();
 };
+
+// audit XLSX 与 /security/audit-logs/export 同数据、同控制：先保留专用 403，
+// 再要求二次验证；非 audit 报表不增加票据门槛。
+const isAuditExport = (req) => (req.query.type || 'alarms') === 'audit';
+const auditExportPermission = checkPermission(
+  'security:audit',
+  'OR',
+  'AUDIT_EXPORT_REQUIRES_AUDIT_PERM'
+);
+const auditExportReauth = requireReauthTicket();
+const requireAuditExportPermission = (req, res, next) =>
+  isAuditExport(req) ? auditExportPermission(req, res, next) : next();
+const requireAuditExportReauth = (req, res, next) =>
+  isAuditExport(req) ? auditExportReauth(req, res, next) : next();
 
 /**
  * POST 未脱敏导出仅对携带真实姓名的报表开放
@@ -123,7 +142,9 @@ router.get(
   '/export',
   authenticate,
   checkPermission('report:export'),
+  requireAuditExportPermission,
   strictLimiter,
+  requireAuditExportReauth,
   forceMaskPii,
   reportController.exportReport
 );

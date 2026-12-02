@@ -12,12 +12,31 @@
       "reviewBy": "2027-02-01"
     },
     {
+      "id": "GHSA-qxr8-q827-836c",
+      "package": "glob",
+      "scope": "backend",
+      "reason": "dev 工具链公告（ignore 模式的 braceExpandMax 限制缺失），仅由 jest@30.5.2 的 glob@13 链引入；修复需 glob 14.0.6+，当前 Jest 依赖范围不兼容，npm 的非 force 修复已执行后仍存在，不能用盲目跨大版本 override 或降级 Jest 换假绿。",
+      "reachability": "仅后端 Jest 测试与覆盖率工具链可达，生产依赖树无引入边；web-admin 当前不解析该 glob 版本，故用 scope=backend 防止共享清单在另一棵树误判陈旧。",
+      "noPatch": true,
+      "exitPlan": "Jest 上游把 glob 提升到 14.0.6+ 后升级并删除本条；若出现兼容 backport 则优先安装。",
+      "reviewBy": "2027-02-01"
+    },
+    {
       "id": "GHSA-g3hv-75wg-m249",
       "package": "minimatch",
       "reason": "dev 工具链公告（globparts 放大导致潜在拒绝服务），来源 eslint@10.14.0 / jest@30.5.2 / nodemon@3.1.14，三者 latest 全部把 minimatch 钉在 <11，升级无法消除；npm 的 fixAvailable 要求把 eslint 降到 4.0.0，属假选项。全部 dev=true、生产树 0 条（见 docs/security-dependency-watch.md「exceljs 退出生产依赖树」）。",
       "reachability": "仅 dev 工具链可达：引入边全部位于 devDependencies（eslint/jest/nodemon 的 lint、测试与热重载链），生产依赖树无任何引入边，npm audit --omit=dev 实测 0 条（RC=0）。",
       "noPatch": true,
       "exitPlan": "eslint / jest / nodemon 任一上游放开 minimatch≥11.0.1 后本条自动判陈旧，删行。",
+      "reviewBy": "2027-02-01"
+    },
+    {
+      "id": "GHSA-c859-jr93-m5j4",
+      "package": "minimatch",
+      "reason": "dev 工具链公告（minimatch.escape 的转义结果可能与字面值不完全匹配），由 Jest、ESLint、nodemon 及 Workbox 的受限依赖链引入；修复版本为 11.0.8+，但这些上游仍要求 10.x 或更低，强行全局 override 会破坏 glob@7 等 CommonJS 调用方，npm 非 force 修复后仍存在。",
+      "reachability": "仅 lint、测试、热重载和 PWA 构建链可达，生产依赖树无引入边；根目录和 web-admin 的 npm audit --omit=dev 均为 0 条。",
+      "noPatch": true,
+      "exitPlan": "相关上游放开 minimatch 11.0.8+ 后升级并删除本条；对单个调用方确认兼容时可做窄范围覆盖以提前退出。",
       "reviewBy": "2027-02-01"
     }
   ]

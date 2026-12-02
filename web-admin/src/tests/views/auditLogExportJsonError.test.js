@@ -24,7 +24,11 @@ import { describe, test, expect, vi, beforeEach } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { resolveErrorMessage } from '@/utils/api'
-import { extractBlobErrorMessage } from '@/utils/reauthError'
+import {
+  extractBlobErrorMessage,
+  REAUTH_TICKET_ERROR_CODES,
+  readReauthErrorCode,
+} from '@/utils/reauthError'
 
 const SRC = resolve(__dirname, '../..')
 
@@ -70,6 +74,7 @@ const setupHarness = ({ response, thrown }) => {
   const createObjectURL = vi.fn(() => 'blob:probe')
   const revokeObjectURL = vi.fn()
   const click = vi.fn()
+  const requireReauth = vi.fn()
   const apiClient = {
     get: vi.fn(() => (thrown ? Promise.reject(thrown) : Promise.resolve(response))),
   }
@@ -81,6 +86,9 @@ const setupHarness = ({ response, thrown }) => {
       },
     },
     extractBlobErrorMessage,
+    REAUTH_TICKET_ERROR_CODES,
+    readReauthErrorCode,
+    requireReauth,
     isCanceledError: (e) => e?.code === 'ERR_CANCELED',
     ElMessage,
     t: (k) => k,
@@ -90,7 +98,15 @@ const setupHarness = ({ response, thrown }) => {
     window: { URL: { createObjectURL, revokeObjectURL } },
     document: { createElement: () => ({ href: '', download: '', click }) },
   })
-  return { exportLogs, ElMessage, createObjectURL, revokeObjectURL, click, apiClient }
+  return {
+    exportLogs,
+    ElMessage,
+    createObjectURL,
+    revokeObjectURL,
+    click,
+    apiClient,
+    requireReauth,
+  }
 }
 
 const jsonErrorBlob = (body) => new Blob([JSON.stringify(body)], { type: 'application/json' })
@@ -174,6 +190,23 @@ describe('P2-56 AuditLogView 导出：JSON 错误体不得当成 xlsx 落盘', (
     await h.exportLogs()
 
     expect(h.ElMessage.error).toHaveBeenCalledWith('审计权限不足')
+  })
+
+  test('二次验证 401：打开重验流程，不落盘 JSON、不显示普通导出失败', async () => {
+    const h = setupHarness({
+      thrown: {
+        response: {
+          data: jsonErrorBlob({ errors: { errorCode: 'REAUTH_TICKET_REQUIRED' } }),
+          status: 401,
+        },
+      },
+    })
+
+    await h.exportLogs()
+
+    expect(h.requireReauth).toHaveBeenCalledWith('export')
+    expect(h.createObjectURL).not.toHaveBeenCalled()
+    expect(h.ElMessage.error).not.toHaveBeenCalled()
   })
 
   test('正常 xlsx：下载触发、报成功、无错误提示', async () => {

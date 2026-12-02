@@ -22,8 +22,9 @@ const {
  * 权限检查中间件工厂
  * @param {string|string[]} requiredPermissions - 需要的权限编码，支持多个
  * @param {string} logic - 多个权限时的逻辑：'AND' 或 'OR'
+ * @param {'PERMISSION_DENIED'|'AUDIT_EXPORT_REQUIRES_AUDIT_PERM'} denialCode - 拒绝时的业务错误码
  */
-const checkPermission = (requiredPermissions, logic = 'OR') => {
+const checkPermission = (requiredPermissions, logic = 'OR', denialCode = 'PERMISSION_DENIED') => {
   return async (req, res, next) => {
     try {
       const userId = req.user.userId;
@@ -89,6 +90,9 @@ const checkPermission = (requiredPermissions, logic = 'OR') => {
             .catch(() => {});
         } catch (_) {
           /* 检测失败不影响拒绝主流程 */
+        }
+        if (denialCode === 'AUDIT_EXPORT_REQUIRES_AUDIT_PERM') {
+          return ApiResponse.codeError(res, 'AUDIT_EXPORT_REQUIRES_AUDIT_PERM');
         }
         return ApiResponse.codeError(res, 'PERMISSION_DENIED');
       }

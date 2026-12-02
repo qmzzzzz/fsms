@@ -184,13 +184,14 @@ const updateValidation = [
     .isArray({ max: MAX_SUBDOC_ITEMS })
     .withMessage(`设备列表不超过 ${MAX_SUBDOC_ITEMS} 台`),
   body('devices.*').isMongoId().withMessage('设备 ID 格式无效'),
-  // 跨字段校验。原先两端只各自验 ISO8601，倒置的时间窗（end < start）
-  // 可直接落库，使 dashboard/report 的 overdue 与完成率永久失真
+  // 时间字段必须成对更新：一次原子写入完整时间对，避免单字段更新及并发交叉制造倒置窗口。
   body('planEndTime').custom((value, { req }) => {
-    if (!value || !req.body.planStartTime) return true;
-    if (new Date(value) <= new Date(req.body.planStartTime)) {
+    const hasStart = req.body.planStartTime !== undefined && req.body.planStartTime !== '';
+    const hasEnd = value !== undefined && value !== '';
+    if (hasStart !== hasEnd) throw new Error('计划开始时间和结束时间必须同时更新');
+    if (!hasEnd) return true;
+    if (new Date(value) <= new Date(req.body.planStartTime))
       throw new Error('计划结束时间必须晚于开始时间');
-    }
     return true;
   }),
 ];

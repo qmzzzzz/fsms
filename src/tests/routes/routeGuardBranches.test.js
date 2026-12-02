@@ -241,6 +241,29 @@ describe('路由校验分支（T-3）', () => {
       expect(res.status).toBe(400);
       expect(msgs(res).join('|')).toContain('计划结束时间必须晚于开始时间');
     });
+
+    test.each(['planStartTime', 'planEndTime'])(
+      '更新：仅提交 %s 不得制造倒置时间窗',
+      async (field) => {
+        const created = await request(app)
+          .post('/api/inspections')
+          .set(withAuth())
+          .send({
+            ...basePlan(),
+            planStartTime: '2026-11-10T09:00:00.000Z',
+            planEndTime: '2026-11-11T09:00:00.000Z',
+          });
+        expect([200, 201]).toContain(created.status);
+
+        const res = await request(app)
+          .put(`/api/inspections/${created.body.data._id}`)
+          .set(withAuth())
+          .send({ [field]: '2026-11-12T09:00:00.000Z' });
+
+        expect(res.status).toBe(400);
+        expect(msgs(res).join('|')).toContain('计划开始时间和结束时间必须同时更新');
+      }
+    );
   });
 
   describe('未脱敏导出的类型白名单（步进验证之前拒绝）', () => {
