@@ -25,7 +25,7 @@
  * 不参与任何安全判定）。
  */
 const request = require('supertest');
-const { waitForStable } = require('../helpers/waitFor');
+const { waitFor, waitForStable, flushEventLoop } = require('../helpers/waitFor');
 
 const MAX_GENERAL = 3;
 const FLOOD = 10;
@@ -81,6 +81,16 @@ const settleCount = (path, ip) =>
     label: `协议违规审计落库条数静默（${path}${ip ? ` @ ${ip}` : ''}）`,
   });
 
+// 与两个姊妹套件同口径：先等预期写入全部落库，再让投递进入链锁并等读数静默。
+// 最终仍精确断言 expected；多写一条不会被 waitFor 的 >= 条件放过。
+const settleExpectedCount = async (path, ip, expected) => {
+  await waitFor(async () => (await countViolationsFor(path, ip)) >= expected, {
+    label: `协议违规审计落库达到期望值（${path} @ ${ip}, expected=${expected}）`,
+  });
+  await flushEventLoop(3);
+  return settleCount(path, ip);
+};
+
 describe('限流挂载范围覆盖全部对外表面', () => {
   const mongoose = require('mongoose');
   let app;
@@ -115,7 +125,9 @@ describe('限流挂载范围覆盖全部对外表面', () => {
     // ① 拒绝语义没被"限流提前"改掉
     expect(responses[0].body.errors).toMatchObject({ errorCode: 'HTTP_METHOD_UNSUPPORTED' });
     // ③ 只有过闸的 MAX 条产生链上写入，且这条写入通道确实落库过（否则 ③ 是恒真的空集）
-    expect(await settleCount(path, ip)).toBe(baseline + MAX_GENERAL);
+    expect(await settleExpectedCount(path, ip, baseline + MAX_GENERAL)).toBe(
+      baseline + MAX_GENERAL
+    );
   });
 
   // 静态前端面（SPA 文档 + 构建产物）走**安全方法**时必须一条 429 都不吃。
@@ -191,7 +203,9 @@ describe('限流挂载范围覆盖全部对外表面', () => {
       expect(statuses.slice(0, MAX_GENERAL)).toEqual(new Array(MAX_GENERAL).fill(405));
       expect(statuses.slice(MAX_GENERAL)).toEqual(new Array(FLOOD - MAX_GENERAL).fill(429));
       expect(responses[FLOOD - 1].body.message).toBe('请求过于频繁，请稍后再试');
-      expect(await settleCount(probe, ip)).toBe(baseline + MAX_GENERAL);
+      expect(await settleExpectedCount(probe, ip, baseline + MAX_GENERAL)).toBe(
+        baseline + MAX_GENERAL
+      );
     }
   );
 });
