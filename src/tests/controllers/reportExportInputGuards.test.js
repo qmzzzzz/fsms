@@ -60,6 +60,7 @@ const request = require('supertest');
 const jwt = require('jsonwebtoken');
 const mongoose = require('mongoose');
 const { randomPassword } = require('../helpers/buildLoginEnvelope');
+const { reauthHeaders } = require('../helpers/reauthTicket');
 
 // getDataScope 可注入：none 分支无法用真实角色组合稳定构造
 // （能过 report:export 路由闸的用户其 dataScope 必然非 none）
@@ -328,7 +329,8 @@ describe('reportController.exportReport 分支补齐', () => {
   test('format != xlsx → 400 提前拒绝，避免前端误以为导出成功', async () => {
     const res = await request(app)
       .get('/api/reports/export?type=alarms&format=csv')
-      .set('Authorization', `Bearer ${superToken}`);
+      .set('Authorization', `Bearer ${superToken}`)
+      .set(reauthHeaders(superToken));
     expect(res.status).toBe(400);
     expect(res.body.message).toContain('不支持的导出格式');
   });
@@ -336,7 +338,8 @@ describe('reportController.exportReport 分支补齐', () => {
   test('日期参数非法 → 400（Invalid Date 会在查询层抛错，必须前置拦截）', async () => {
     const res = await request(app)
       .get('/api/reports/export?type=alarms&startDate=not-a-date')
-      .set('Authorization', `Bearer ${superToken}`);
+      .set('Authorization', `Bearer ${superToken}`)
+      .set(reauthHeaders(superToken));
     expect(res.status).toBe(400);
     expect(res.body.message).toContain('日期参数格式错误');
   });
@@ -344,7 +347,8 @@ describe('reportController.exportReport 分支补齐', () => {
   test('audit 导出枚举白名单校验失败 → 400（非法 level 不允许静默放大导出范围）', async () => {
     const res = await request(app)
       .get('/api/reports/export?type=audit&level=bogus-level')
-      .set('Authorization', `Bearer ${superToken}`);
+      .set('Authorization', `Bearer ${superToken}`)
+      .set(reauthHeaders(superToken));
     expect(res.status).toBe(400);
     // 「不允许静默放大导出范围」的判据是错误信息点名了 level 与合法取值，
     // 而非泛泛的 400 —— 静默忽略同样会返回 200，这才是本用例要防的
@@ -355,7 +359,8 @@ describe('reportController.exportReport 分支补齐', () => {
   test('日期窗口内无数据 → 200 空表头文件（响应头齐备）', async () => {
     const res = await request(app)
       .get('/api/reports/export?type=devices&startDate=2099-01-01&endDate=2099-01-02')
-      .set('Authorization', `Bearer ${superToken}`);
+      .set('Authorization', `Bearer ${superToken}`)
+      .set(reauthHeaders(superToken));
     expect(res.status).toBe(200);
     expect(res.headers['content-type']).toContain('spreadsheetml');
     expect(res.headers['content-disposition']).toContain('attachment');
@@ -370,7 +375,8 @@ describe('reportController.exportReport 分支补齐', () => {
     rbac.getDataScope.mockResolvedValueOnce({ type: 'none' });
     const res = await request(app)
       .get('/api/reports/export?type=devices')
-      .set('Authorization', `Bearer ${superToken}`);
+      .set('Authorization', `Bearer ${superToken}`)
+      .set(reauthHeaders(superToken));
     expect(res.status).toBe(403);
     expect(res.body.success).toBe(false);
     expect(res.body.errors.errorCode).toBe('DATA_SCOPE_DENIED');
@@ -400,7 +406,8 @@ describe('reportController.exportReport 分支补齐', () => {
     rbac.getDataScope.mockResolvedValueOnce({ type: 'none' });
     const res = await request(app)
       .get('/api/reports/dashboard')
-      .set('Authorization', `Bearer ${superToken}`);
+      .set('Authorization', `Bearer ${superToken}`)
+      .set(reauthHeaders(superToken));
     expect(res.status).toBe(403);
     expect(res.body.errors.errorCode).toBe('DATA_SCOPE_DENIED');
   });
@@ -413,7 +420,8 @@ describe('reportController.exportReport 分支补齐', () => {
     ]) {
       const res = await request(app)
         .get(`${path}?startDate=not-a-date`)
-        .set('Authorization', `Bearer ${superToken}`);
+        .set('Authorization', `Bearer ${superToken}`)
+        .set(reauthHeaders(superToken));
       expect(res.status).toBe(400);
       expect(res.body.message).toContain('日期参数格式错误');
     }
@@ -426,7 +434,8 @@ describe('reportController.exportReport 分支补齐', () => {
     // 再取全窗口断言种子行回来。两次对照才能证伪「筛选器被忽略」。
     const windowed = await request(app)
       .get(`${'/api/reports/alarms'}?startDate=2099-01-01&endDate=2099-12-31`)
-      .set('Authorization', `Bearer ${superToken}`);
+      .set('Authorization', `Bearer ${superToken}`)
+      .set(reauthHeaders(superToken));
     expect(windowed.status).toBe(200);
     expect(windowed.body.data.byType).toEqual([]);
     expect(windowed.body.data.byStatus).toEqual([]);
@@ -434,7 +443,8 @@ describe('reportController.exportReport 分支补齐', () => {
     // 对照：不传日期（空窗口 = 不过滤）必须能看到今天种子的报警
     const all = await request(app)
       .get('/api/reports/alarms')
-      .set('Authorization', `Bearer ${superToken}`);
+      .set('Authorization', `Bearer ${superToken}`)
+      .set(reauthHeaders(superToken));
     expect(all.status).toBe(200);
     const totalByType = all.body.data.byType.reduce((a, r) => a + r.count, 0);
     expect(totalByType).toBeGreaterThan(0);
@@ -456,6 +466,7 @@ describe('reportController.exportReport 分支补齐', () => {
       const res = await request(app)
         .get(`/api/reports/export?type=${type}&format=xlsx`)
         .set('Authorization', `Bearer ${superToken}`)
+        .set(reauthHeaders(superToken))
         .buffer(true)
         .parse(bufferBody);
       expect(res.status).toBe(200);
@@ -482,6 +493,7 @@ describe('reportController.exportReport 分支补齐', () => {
     const hit = await request(app)
       .get('/api/reports/export?' + params({ username: `rexpaudit${stamp}` }))
       .set('Authorization', `Bearer ${superToken}`)
+      .set(reauthHeaders(superToken))
       .buffer(true)
       .parse(bufferBody);
     expect(hit.status).toBe(200);
@@ -492,6 +504,7 @@ describe('reportController.exportReport 分支补齐', () => {
     const miss = await request(app)
       .get('/api/reports/export?' + params({ username: `no_such_user_${stamp}` }))
       .set('Authorization', `Bearer ${superToken}`)
+      .set(reauthHeaders(superToken))
       .buffer(true)
       .parse(bufferBody);
     expect(miss.status).toBe(200);
@@ -505,6 +518,7 @@ describe('reportController.exportReport 分支补齐', () => {
           params({ action: 'login_success', category: 'auth', success: 'false' })
       )
       .set('Authorization', `Bearer ${superToken}`)
+      .set(reauthHeaders(superToken))
       .buffer(true)
       .parse(bufferBody);
     expect(combo.status).toBe(200);
@@ -520,6 +534,7 @@ describe('reportController.exportReport 分支补齐', () => {
     const byUser = await request(app)
       .get('/api/reports/export?' + params({ userId: superUserId, username: `rexpaudit${stamp}` }))
       .set('Authorization', `Bearer ${superToken}`)
+      .set(reauthHeaders(superToken))
       .buffer(true)
       .parse(bufferBody);
     expect(byUser.status).toBe(200);
@@ -542,6 +557,7 @@ describe('reportController.exportReport 分支补齐', () => {
             `&username=rexpaudit${stamp}`
         )
         .set('Authorization', `Bearer ${superToken}`)
+        .set(reauthHeaders(superToken))
         .buffer(true)
         .parse(bufferBody);
       expect(res.status).toBe(200);
@@ -564,14 +580,16 @@ describe('reportController.exportReport 分支补齐', () => {
     // 现 xlsx 侧对齐。防外泄的原意保留：不得出现 mongoose/CastError 字样。
     const badIp = await request(app)
       .get('/api/reports/export?type=audit&format=xlsx&ip=999.999.999.999')
-      .set('Authorization', `Bearer ${superToken}`);
+      .set('Authorization', `Bearer ${superToken}`)
+      .set(reauthHeaders(superToken));
     expect(badIp.status).toBe(400);
     expect(badIp.body.message).toBe('参数 ip 必须是合法的 IPv4/IPv6 地址');
     expect(badIp.body.message).not.toMatch(/CastError|mongoose|ValidatorError/i);
 
     const badUserId = await request(app)
       .get('/api/reports/export?type=audit&format=xlsx&userId=not-an-object-id')
-      .set('Authorization', `Bearer ${superToken}`);
+      .set('Authorization', `Bearer ${superToken}`)
+      .set(reauthHeaders(superToken));
     expect(badUserId.status).toBe(400);
     expect(badUserId.body.message).toBe('参数 userId 必须是合法的用户 ID');
     expect(badUserId.body.message).not.toMatch(/CastError|mongoose|ValidatorError/i);
@@ -585,6 +603,7 @@ describe('reportController.exportReport 分支补齐', () => {
     const res = await request(app)
       .get('/api/reports/export?type=alarms&format=xlsx')
       .set('Authorization', `Bearer ${superToken}`)
+      .set(reauthHeaders(superToken))
       .buffer(true)
       .parse(bufferBody);
     expect(res.status).toBe(200);
@@ -629,6 +648,7 @@ describe('reportController.exportReport 分支补齐', () => {
     const res = await request(app)
       .get('/api/reports/export?type=alarms&format=xlsx')
       .set('Authorization', `Bearer ${superToken}`)
+      .set(reauthHeaders(superToken))
       .buffer(true)
       .parse((r, cb) => {
         const chunks = [];

@@ -13,6 +13,7 @@ const request = require('supertest');
 const ExcelJS = require('exceljs');
 
 const { randomPassword } = require('./helpers/buildLoginEnvelope');
+const { reauthHeaders } = require('./helpers/reauthTicket');
 const { signTestToken } = require('./helpers/signTestToken');
 const { AUDIT_CATEGORIES } = require('../constants/audit');
 
@@ -36,6 +37,7 @@ describe('GET /api/reports/export?type=audit 的数据范围', () => {
       .get('/api/reports/export')
       .query({ type: 'audit' })
       .set('Authorization', `Bearer ${token}`)
+      .set(reauthHeaders(token))
       .responseType('blob');
     expect(res.status).toBe(200);
     const wb = new ExcelJS.Workbook();

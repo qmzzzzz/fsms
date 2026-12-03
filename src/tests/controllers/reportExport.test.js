@@ -10,6 +10,7 @@ const request = require('supertest');
 const jwt = require('jsonwebtoken');
 const mongoose = require('mongoose');
 const { randomPassword } = require('../helpers/buildLoginEnvelope');
+const { reauthHeaders } = require('../helpers/reauthTicket');
 
 describe('报表与导出（批次 D1）', () => {
   let app;
@@ -106,7 +107,11 @@ describe('报表与导出（批次 D1）', () => {
     }
   });
 
-  const get = (path) => request(app).get(path).set('Authorization', `Bearer ${adminToken}`);
+  const get = (path) => {
+    const req = request(app).get(path).set('Authorization', `Bearer ${adminToken}`);
+    if (path.includes('type=audit')) req.set(reauthHeaders(adminToken));
+    return req;
+  };
 
   test('dashboard：首次计算 + 二次确实命中缓存', async () => {
     const first = await get('/api/reports/dashboard');

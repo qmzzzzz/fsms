@@ -41,6 +41,7 @@ const request = require('supertest');
 const jwt = require('jsonwebtoken');
 const mongoose = require('mongoose');
 const { randomPassword } = require('../helpers/buildLoginEnvelope');
+const { reauthHeaders } = require('../helpers/reauthTicket');
 
 const AuditLog = require('../../models/AuditLog');
 
@@ -64,6 +65,7 @@ describe('报表 xlsx 导出的截断声明必须通到 HTTP 响应头（#13 选
     request(app)
       .get(`/api/reports/export?type=audit&format=xlsx&username=${PREFIX}`)
       .set('Authorization', `Bearer ${superToken}`)
+      .set(reauthHeaders(superToken))
       .buffer()
       .parse((r, cb) => {
         const chunks = [];

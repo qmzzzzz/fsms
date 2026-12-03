@@ -31,8 +31,6 @@ const forceMaskPii = (req, res, next) => {
   next();
 };
 
-// audit XLSX 与 /security/audit-logs/export 同数据、同控制：先保留专用 403，
-// 再要求二次验证；非 audit 报表不增加票据门槛。
 const isAuditExport = (req) => (req.query.type || 'alarms') === 'audit';
 const auditExportPermission = checkPermission(
   'security:audit',

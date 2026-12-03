@@ -127,7 +127,7 @@ describe('A4 接线闸（只登记不接线 = 缺陷）', () => {
     const routes = squash('../../routes/reportRoutes.js');
     // GET 必须挂 forceMaskPii —— 否则持 pii:export 的会话可绕过步进验证直接 GET 全文
     expect(routes).toContain(
-      "checkPermission('report:export'),strictLimiter,forceMaskPii,reportController.exportReport"
+      "checkPermission('report:export'),requireAuditExportPermission,strictLimiter,requireAuditExportReauth,forceMaskPii,reportController.exportReport"
     );
     // POST 的权限与二次验证一个都不能少
     expect(routes).toContain("router.post('/export/pii',authenticate,requirePiiExportType,");

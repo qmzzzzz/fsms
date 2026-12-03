@@ -225,6 +225,7 @@ describe('审计 xlsx 导出的 username 前缀 + collation 口径', () => {
       const res = await request(app)
         .get(`/api/reports/export?type=audit&format=xlsx&username=${FILTER}`)
         .set('Authorization', `Bearer ${superToken}`)
+        .set(reauthHeaders(superToken))
         .buffer()
         .parse((r, cb) => {
           const chunks = [];
@@ -251,6 +252,7 @@ describe('审计 xlsx 导出的 username 前缀 + collation 口径', () => {
       const xlsxRes = await request(app)
         .get(`/api/reports/export?type=audit&format=xlsx&username=${FILTER}`)
         .set('Authorization', `Bearer ${superToken}`)
+        .set(reauthHeaders(superToken))
         .buffer()
         .parse((r, cb) => {
           const chunks = [];
@@ -291,6 +293,7 @@ describe('审计 xlsx 导出的 username 前缀 + collation 口径', () => {
         await request(app)
           .get('/api/reports/export?type=audit&format=xlsx')
           .set('Authorization', `Bearer ${superToken}`)
+          .set(reauthHeaders(superToken))
           .expect(200);
         expect(spy).toHaveBeenCalled();
         for (const [, options] of spy.mock.calls) {
@@ -321,6 +324,7 @@ describe('审计 xlsx 导出的 username 前缀 + collation 口径', () => {
         await request(app)
           .get(`/api/reports/export?type=audit&format=xlsx&username=${FILTER}`)
           .set('Authorization', `Bearer ${superToken}`)
+          .set(reauthHeaders(superToken))
           .expect(200);
         const hit = spy.mock.calls.find(([, o]) => o && o.collation);
         expect(hit).toBeDefined();

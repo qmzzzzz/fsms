@@ -34,7 +34,8 @@ describe('审计导出参数错误：xlsx 与 CSV 同口径', () => {
     request(app)
       .get('/api/reports/export')
       .query({ type: 'audit', ...params })
-      .set('Authorization', `Bearer ${token}`);
+      .set('Authorization', `Bearer ${token}`)
+      .set(reauthHeaders(token));
   const viaCsv = (params) =>
     request(app)
       .get('/api/security/audit-logs/export')
@@ -125,6 +126,7 @@ describe('审计导出参数错误：xlsx 与 CSV 同口径', () => {
       .get('/api/reports/export')
       .query({ type: 'audit', userId: realUserId })
       .set('Authorization', `Bearer ${token}`)
+      .set(reauthHeaders(token))
       .responseType('blob');
     expect(xlsx.status).toBe(200);
     // 非空字节流：200 + 空 body 不算出文件

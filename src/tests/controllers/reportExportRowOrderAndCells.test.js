@@ -33,6 +33,7 @@ const mongoose = require('mongoose');
 const jwt = require('jsonwebtoken');
 const request = require('supertest');
 const { randomPassword } = require('../helpers/buildLoginEnvelope');
+const { reauthHeaders } = require('../helpers/reauthTicket');
 
 const EXPORT_MODEL_CONFIG = require('../../services/reportExportService').EXPORT_MODEL_CONFIG;
 const AuditLog = require('../../models/AuditLog');
@@ -80,15 +81,15 @@ describe('xlsx 导出的行序与单元格文本', () => {
   };
 
   const exportXlsx = async (query) => {
-    const res = await request(app)
+    const req = request(app)
       .get(`/api/reports/export?format=xlsx&${query}`)
-      .set('Authorization', `Bearer ${superToken}`)
-      .buffer()
-      .parse((r, cb) => {
-        const chunks = [];
-        r.on('data', (c) => chunks.push(c));
-        r.on('end', () => cb(null, Buffer.concat(chunks)));
-      });
+      .set('Authorization', `Bearer ${superToken}`);
+    if (query.includes('type=audit')) req.set(reauthHeaders(superToken));
+    const res = await req.buffer().parse((r, cb) => {
+      const chunks = [];
+      r.on('data', (c) => chunks.push(c));
+      r.on('end', () => cb(null, Buffer.concat(chunks)));
+    });
     expect(res.status).toBe(200);
     return columnsFromWorkbook(res.body);
   };
