@@ -12,13 +12,13 @@
 
 const { maskPiiText, maskLogInfo } = require('../../utils/logPiiMask');
 
-/** 取三次运行的最小值：单次计时会被 GC/调度噪声放大 */
-const fastestMs = (fn, runs = 3) => {
+/** 每轮批量计时后取单次均值，再取三轮最快值：避免亚毫秒调用被 GC/调度噪声放大 */
+const fastestMs = (fn, runs = 3, iterations = 16) => {
   let best = Infinity;
   for (let i = 0; i < runs; i += 1) {
     const t0 = process.hrtime.bigint();
-    fn();
-    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+    for (let j = 0; j < iterations; j += 1) fn();
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6 / iterations;
     if (ms < best) best = ms;
   }
   return best;
